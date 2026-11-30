@@ -400,7 +400,12 @@ class _IndexLock:
     def __enter__(self) -> _IndexLock:
         lock_file = incidents_dir() / _LOCK_FILENAME
         self._fd = platform_compat.open_create_or_existing(str(lock_file), os.O_RDWR, 0o600)
-        platform_compat.acquire_lock(self._fd, exclusive=True)
+        try:
+            platform_compat.acquire_lock(self._fd, exclusive=True)
+        except OSError:
+            os.close(self._fd)
+            self._fd = None
+            raise
         return self
 
     def __exit__(self, *exc: object) -> None:
