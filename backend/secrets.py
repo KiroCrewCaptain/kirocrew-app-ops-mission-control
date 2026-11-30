@@ -195,7 +195,12 @@ class _SecretLock:
         # Owner-only inside the data home (the store's directory is created here first).
         ensure_directory(self._lock_path.parent)
         self._fd = platform_compat.open_create_or_existing(str(self._lock_path), os.O_RDWR, 0o600)
-        platform_compat.acquire_lock(self._fd, exclusive=True)
+        try:
+            platform_compat.acquire_lock(self._fd, exclusive=True)
+        except OSError:
+            os.close(self._fd)
+            self._fd = None
+            raise
         return self
 
     def __exit__(self, *exc: object) -> None:
