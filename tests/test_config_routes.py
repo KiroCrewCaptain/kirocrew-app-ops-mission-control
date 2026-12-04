@@ -18,6 +18,7 @@ from unittest import mock
 from aiohttp import web
 
 from backend import policy_store, routes
+from tests.harness import plant_ceiling
 
 
 def _request(body=None, match_info=None):
@@ -184,21 +185,20 @@ class TestProviderConfigRoute(_HomeIsolatedAsync):
 
 
 class TestSettingsRoute(_HomeIsolatedAsync):
-    async def test_valid_mode_is_applied(self):
-        from backend import rotation
+    async def test_a_mode_change_is_refused_and_names_the_owners_file(self):
+        """The app never writes the autonomy ceiling (ruling D11): a coded 403."""
+        from backend import policy_store, rotation
 
-        response = await routes._handle_put_settings(_request({"mode": "propose"}))
-        self.assertEqual(response.status, 200)
-        self.assertEqual(rotation.app_mode(), "propose")
-
-    async def test_unknown_mode_is_refused_not_silently_defaulted(self):
-        """A typo must not quietly change what the agent is allowed to do."""
-        from backend import rotation
-
-        response = await routes._handle_put_settings(_request({"mode": "yolo"}))
-        self.assertEqual(response.status, 400)
-        # Still the safe default.
-        self.assertEqual(rotation.app_mode(), "observe")
+        for mode in ("propose", "yolo"):
+            with self.subTest(mode=mode):
+                response = await routes._handle_put_settings(_request({"mode": mode}))
+                self.assertEqual(response.status, 403)
+                body = _payload(response)
+                self.assertEqual(body["code"], "autonomy_ceiling_read_only")
+                self.assertEqual(body["fields"], ["mode"])
+                self.assertIn(policy_store.POLICY_FILENAME, body["error"])
+                self.assertEqual(rotation.app_mode(), "observe")
+                self.assertFalse(policy_store.policy_path().exists())
 
     async def test_primary_flag_round_trips(self):
         from backend import rotation
@@ -218,43 +218,18 @@ class TestSettingsRoute(_HomeIsolatedAsync):
         response = await routes._handle_put_settings(_request({"nonsense": 1}))
         self.assertEqual(response.status, 400)
 
-    async def test_act_rules_are_settable_over_the_api(self):
-        """The `act` tier had no authoring path at all — `set_rules` had zero callers.
-
-        Settings advertised grants from "patterns you have explicitly allowlisted with a
-        rule" and offered nothing to click, while the manual said to edit `data/config.json`
-        (which the keystone migration ignores once the policy file exists). Every act-mode
-        adopter silently got Propose. Found in review.
-        """
-        from backend import rotation
-
-        rule = {"source": "cloudwatch", "mode": "act", "resource_glob": "prod-*"}
-        response = await routes._handle_put_settings(_request({"autonomy_rules": [rule]}))
-        self.assertEqual(response.status, 200)
-        # Live in the actual gate, not merely stored.
-        self.assertEqual([rotation.rule_to_dict(r) for r in rotation.load_rules()], [rule])
-
-    async def test_a_blanket_act_rule_is_refused_with_400(self):
-        """Stored-and-silently-dropped would show a grant that never matches."""
-        from backend import rotation
-
-        response = await routes._handle_put_settings(
-            _request({"autonomy_rules": [{"source": "cloudwatch", "mode": "act"}]})
-        )
-        self.assertEqual(response.status, 400)
-        self.assertEqual(rotation.load_rules(), [])
-
-    async def test_a_rejected_rule_leaves_the_previous_grants_intact(self):
-        """All-or-nothing: a bad edit must not partially revoke working authority."""
+    async def test_act_rules_are_refused_and_the_owners_grants_stay(self):
+        """A grant is half the authorization, so only the owner's file holds it."""
         from backend import rotation
 
         good = {"source": "cloudwatch", "mode": "act", "resource_glob": "prod-*"}
-        await routes._handle_put_settings(_request({"autonomy_rules": [good]}))
-        response = await routes._handle_put_settings(
-            _request({"autonomy_rules": [good, {"source": "datadog", "mode": "act"}]})
-        )
-        self.assertEqual(response.status, 400)
-        self.assertEqual([rotation.rule_to_dict(r) for r in rotation.load_rules()], [good])
+        plant_ceiling(rules=[good])
+        for rules in ([good, {"source": "datadog", "mode": "act"}], [], [{"source": "x"}]):
+            with self.subTest(rules=rules):
+                response = await routes._handle_put_settings(_request({"autonomy_rules": rules}))
+                self.assertEqual(response.status, 403)
+                self.assertEqual(_payload(response)["code"], "autonomy_ceiling_read_only")
+                self.assertEqual([rotation.rule_to_dict(r) for r in rotation.load_rules()], [good])
 
     async def test_the_team_memory_repo_is_settable_over_the_api(self):
         """The shared-ledger remote must be reachable from Settings.
@@ -1085,99 +1060,35 @@ class TestABooleanFieldIsNeverCoerced(_HomeIsolatedAsync):
                 self.assertNotIn(field, read_config(), f"{field} was persisted by a 400")
 
 
-class TestSettingsAppliesTheCeilingAtomically(_HomeIsolatedAsync):
-    """`mode` and `autonomy_rules` are one decision; a partial write is never a safe state.
+class TestSettingsAppliesNothingWhenAnyFieldIsRejected(_HomeIsolatedAsync):
+    """A request that is refused changes NOTHING, the ceiling or any other field.
 
-    `mode` was persisted first and the rules validated second, so a request carrying a valid
-    `mode=act` and one malformed rule wrote the mode, returned 400, and left the instance in
-    `act` — activating whatever grants were already stored, from a request the operator was told
-    had FAILED. Found in review.
+    The handler is two phases — validate everything, then write everything — and a request
+    naming the autonomy ceiling is refused before either, because this app never writes it.
     """
 
-    async def test_a_rejected_rule_does_not_leave_act_mode_enabled(self):
-        from backend import rotation
-
-        response = await routes._handle_put_settings(
-            _request(
-                {
-                    "mode": "act",
-                    # Refused: an act-rule may not be a blanket grant.
-                    "autonomy_rules": [{"source": "cloudwatch", "mode": "act"}],
-                }
-            )
-        )
-        self.assertEqual(response.status, 400)
-        self.assertEqual(
-            rotation.app_mode(),
-            "observe",
-            "the mode was persisted by a request that returned 400",
-        )
-
-    async def test_an_invalid_mode_does_not_write_the_valid_rules(self):
-        """The converse ordering must hold too."""
-        from backend import rotation
-
-        response = await routes._handle_put_settings(
-            _request(
-                {
-                    "mode": "yolo",
-                    "autonomy_rules": [
-                        {"source": "cloudwatch", "mode": "act", "resource_glob": "prod-*"}
-                    ],
-                }
-            )
-        )
-        self.assertEqual(response.status, 400)
-        self.assertEqual(rotation.load_rules(), [])
-
-    async def test_no_rejected_field_anywhere_leaves_the_ceiling_raised(self):
-        """The unit of atomicity is the WHOLE REQUEST, not the mode/rules pair.
-
-        An earlier fix made `mode` and `autonomy_rules` atomic with respect to each other but
-        still wrote them before validating everything else. So a PUT carrying a valid
-        `mode=act` plus any other invalid field persisted `act` and THEN returned 400 — the
-        operator was told the request failed while the instance had begun authorizing provider
-        writes against whatever rules were already stored. Found in review, one round after the
-        narrower pair fix: "validate both halves" was the wrong scope.
-        """
-        from backend import rotation
-
-        for label, extra in (
-            ("over-long remote", {"ledger_sync_remote": "x" * 600}),
-            ("credential-bearing remote", {"ledger_sync_remote": "https://u:p@github.com/o/r.git"}),
-            ("option-like branch", {"ledger_sync_branch": "--evil"}),
-            ("non-positive tuning", {"max_claims_per_cycle": 0}),
-            ("non-integer tuning", {"stale_after_secs": "soon"}),
-        ):
-            response = await routes._handle_put_settings(_request({"mode": "act", **extra}))
-            self.assertEqual(response.status, 400, label)
-            self.assertEqual(
-                rotation.app_mode(),
-                "observe",
-                f"{label}: the ceiling was raised by a request that returned 400",
-            )
-
-    async def test_no_field_at_all_is_applied_when_any_field_is_rejected(self):
-        """Generalized from the ceiling to EVERY field, because they all had the defect.
-
-        The previous round moved only `mode`/`autonomy_rules` to the end of the handler, which
-        answered "which field is dangerous to half-apply?" — the wrong question. Review then
-        found `primary_instance`: `{"primary_instance": false, "ledger_sync_branch": "--bad"}`
-        returned 400 having already flipped leadership, and leadership decides which instance
-        passes the `not_primary` gate on `POST /ledger/hygiene` (a non-leader that thinks it is
-        the leader prunes the SHARED ledger). So the handler is now two phases — validate
-        everything, then write everything — and this test pins the property rather than the
-        field list: a request that 400s changes NOTHING.
-
-        Fails against a handler that writes any field before the last validation.
-        """
-        from backend import rotation
+    async def test_a_request_naming_the_ceiling_writes_none_of_its_other_fields(self):
+        from backend import policy_store, rotation
         from backend.providers import read_config
 
-        # Every writable field, all valid, plus ONE poisoned field that must sink the lot.
+        response = await routes._handle_put_settings(
+            _request({"mode": "act", "primary_instance": False, "max_claims_per_cycle": 7})
+        )
+        self.assertEqual(response.status, 403)
+        self.assertEqual(rotation.app_mode(), "observe")
+        self.assertNotIn("max_claims_per_cycle", read_config())
+        self.assertFalse(policy_store.operator_store_path().exists())
+
+    async def test_no_field_at_all_is_applied_when_any_field_is_rejected(self):
+        """Pins the property rather than the field list: a request that 400s changes NOTHING.
+
+        `primary_instance` is the one review named: `{"primary_instance": false,
+        "ledger_sync_branch": "--bad"}` returned 400 having already flipped leadership.
+        """
+        from backend import policy_store
+        from backend.providers import read_config
+
         good = {
-            "mode": "act",
-            "autonomy_rules": [{"source": "cloudwatch", "mode": "act", "resource_glob": "prod-*"}],
             "primary_instance": False,
             "slack_enabled": True,
             "slack_channel": "C123",
@@ -1192,8 +1103,6 @@ class TestSettingsAppliesTheCeilingAtomically(_HomeIsolatedAsync):
             "ledger_sync_branch": "main",
         }
         for label, poison in (
-            ("invalid mode", {"mode": "yolo"}),
-            ("blanket act-rule", {"autonomy_rules": [{"source": "cloudwatch", "mode": "act"}]}),
             ("malformed login", {"schedule_github_login": "not a login!"}),
             ("over-long remote", {"ledger_sync_remote": "x" * 600}),
             ("credential remote", {"ledger_sync_remote": "https://u:p@github.com/o/r.git"}),
@@ -1203,12 +1112,9 @@ class TestSettingsAppliesTheCeilingAtomically(_HomeIsolatedAsync):
         ):
             response = await routes._handle_put_settings(_request({**good, **poison}))
             self.assertEqual(response.status, 400, label)
-
-            # Nothing on the fenced floor moved...
-            self.assertEqual(rotation.app_mode(), "observe", f"{label}: ceiling raised")
-            self.assertEqual(rotation.load_rules(), [], f"{label}: rules written")
-            # ...and nothing in plain config either. `primary_instance` is the one review
-            # named: absent means the `is_primary()` default still applies.
+            self.assertFalse(
+                policy_store.operator_store_path().exists(), f"{label}: a fenced value moved"
+            )
             cfg = read_config()
             for key in (
                 "primary_instance",
@@ -1218,16 +1124,15 @@ class TestSettingsAppliesTheCeilingAtomically(_HomeIsolatedAsync):
             ):
                 self.assertNotIn(key, cfg, f"{label}: {key} was persisted by a 400")
 
-    async def test_a_fully_valid_request_applies_both(self):
-        from backend import rotation
+    async def test_a_fully_valid_request_applies_every_field(self):
+        from backend import policy_store, rotation
 
-        rule = {"source": "cloudwatch", "mode": "act", "resource_glob": "prod-*"}
         response = await routes._handle_put_settings(
-            _request({"mode": "act", "autonomy_rules": [rule]})
+            _request({"primary_instance": False, "slack_channel": "C123"})
         )
         self.assertEqual(response.status, 200)
-        self.assertEqual(rotation.app_mode(), "act")
-        self.assertEqual([rotation.rule_to_dict(r) for r in rotation.load_rules()], [rule])
+        self.assertFalse(rotation.is_primary())
+        self.assertEqual(policy_store.get("slack_channel"), "C123")
 
 
 class TestTheCeilingAndConfigWritersAreOwnerOnly(_HomeIsolatedAsync):
@@ -1245,7 +1150,6 @@ class TestTheCeilingAndConfigWritersAreOwnerOnly(_HomeIsolatedAsync):
     def setUp(self):
         self._enter_isolation()
         self.addCleanup(self._exit_isolation)
-        self.set_ceiling = self.enterContext(mock.patch.object(policy_store, "set_ceiling"))
         self.policy_put = self.enterContext(mock.patch.object(policy_store, "put"))
         self.merge = self.enterContext(
             mock.patch.object(routes, "merge_provider_config", return_value={"enabled": True})
@@ -1258,7 +1162,7 @@ class TestTheCeilingAndConfigWritersAreOwnerOnly(_HomeIsolatedAsync):
 
     async def _settings(self, user, app):
         return await routes._handle_put_settings(
-            _request_as(user, app, {"mode": "act", "primary_instance": True})
+            _request_as(user, app, {"primary_instance": True})
         )
 
     async def _config(self, user, app):
@@ -1270,14 +1174,12 @@ class TestTheCeilingAndConfigWritersAreOwnerOnly(_HomeIsolatedAsync):
         response = await self._settings(*self._NON_OWNER)
         self.assertEqual(response.status, 403)
         self.assertEqual(_payload(response)["code"], "owner_only")
-        self.set_ceiling.assert_not_called()
         self.policy_put.assert_not_called()
 
     async def test_the_apps_own_token_cannot_put_settings(self):
         response = await self._settings(*self._OWN_APP)
         self.assertEqual(response.status, 403)
         self.assertEqual(_payload(response)["code"], "owner_only")
-        self.set_ceiling.assert_not_called()
         self.policy_put.assert_not_called()
 
     async def test_a_non_owner_cannot_put_provider_config(self):
@@ -1295,7 +1197,7 @@ class TestTheCeilingAndConfigWritersAreOwnerOnly(_HomeIsolatedAsync):
     async def test_the_owner_still_puts_settings_and_config(self):
         settings = await self._settings("owner-user", "")
         self.assertEqual(settings.status, 200)
-        self.set_ceiling.assert_called_once_with(mode="act", rules=None)
+        self.policy_put.assert_called_once_with(policy_store.PRIMARY_KEY, True)
         config = await self._config("owner-user", "")
         self.assertEqual(config.status, 200)
         self.merge.assert_called_once_with("pagerduty", {"enabled": True})

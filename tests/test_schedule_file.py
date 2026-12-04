@@ -33,6 +33,7 @@ import pytest
 
 from backend.providers import schedule_file
 from backend.providers.base import ShiftStatus
+from tests.harness import plant_ceiling
 
 _needs_sandbox = pytest.mark.skipif(
     not __import__('kiro_crew.sandbox', fromlist=['userns_available']).userns_available(),
@@ -632,10 +633,10 @@ class TestOffShiftCannotWrite(_Env):
         # way past the off-shift refusal.
         from backend import policy_store
 
-        policy_store.set_mode("act")
         # `act` rules must name a resource_glob — no wildcard grants (AutonomyRule).
-        policy_store.set_rules(
-            [
+        plant_ceiling(
+            mode="act",
+            rules=[
                 {
                     "source": "cloudwatch",
                     "mode": "act",

@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from tests.harness import plant_ceiling
 from tests.store_and_gate_helpers import _HomeIsolated
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -625,15 +626,17 @@ class TestAutonomyGate(_HomeIsolated):
         Non-ceiling keys still go to `config.json`, which is where the app legitimately reads
         them, so a test that mixes both still lands each value in its real home.
         """
-        from backend import policy_store
         from backend import store as store_mod
         from kiro_crew.apps.manager import app_data_dir
 
         rest = dict(payload)
-        if "mode" in rest:
-            policy_store.set_mode(str(rest.pop("mode")))
-        if "autonomy_rules" in rest:
-            policy_store.set_rules(list(rest.pop("autonomy_rules")))
+        if "mode" in rest or "autonomy_rules" in rest:
+            mode = rest.pop("mode", None)
+            rules = rest.pop("autonomy_rules", None)
+            plant_ceiling(
+                mode=None if mode is None else str(mode),
+                rules=None if rules is None else list(rules),
+            )
         data_dir = app_data_dir(store_mod.APP_NAME)
         (data_dir / "config.json").write_text(json.dumps(rest), encoding="utf-8")
 

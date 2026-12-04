@@ -10,7 +10,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
@@ -351,8 +350,19 @@ class _FakeJob:
         self.enabled = enabled
 
 
+def _bind_cron(test, svc):
+    """Make *svc* the bound context's ``ctx.cron``; returns an empty Application stand-in."""
+    from backend import _host
+
+    ctx = _host.context()
+    previous = getattr(ctx, "cron", None)
+    ctx.cron = svc
+    test.addCleanup(setattr, ctx, "cron", previous)
+    return {}
+
+
 class _FakeCronService:
-    """Records every enable_job_async call so a test can assert what was moved."""
+    """``ctx.cron`` as the gateway shapes it; records every ``set_enabled_async`` call."""
 
     def __init__(self, jobs):
         self._jobs = jobs
@@ -364,10 +374,10 @@ class _FakeCronService:
 
     def raise_if_store_unreadable(self):
         # Third member of the duck-type `apply_tiers` requires, alongside
-        # `list_jobs_async` and `enable_job_async`. A readable store is a no-op.
+        # `list_jobs_async` and `set_enabled_async`. A readable store is a no-op.
         return None
 
-    async def enable_job_async(self, job_id, enabled=True):
+    async def set_enabled_async(self, job_id, enabled):
         self.calls.append((job_id, enabled))
         for job in self._jobs:
             if job.id == job_id:
@@ -390,7 +400,7 @@ class _RefusingCronService(_FakeCronService):
     yields NOTHING and so never reaches a write at all.
     """
 
-    async def enable_job_async(self, job_id, enabled=True):
+    async def set_enabled_async(self, job_id, enabled):
         raise CronStoreUnreadable("move the file aside")
 
 
@@ -402,7 +412,7 @@ class _UnreadableCronService(_FakeCronService):
     TypeError, RecursionError)`` arm warns, empties, latches ``_load_failed`` and
     returns -- and ``_synced_snapshot`` only translates ``CronStoreBusy``. So
     ``list_jobs_async`` hands back nothing, no job can diverge from the tier map,
-    and ``enable_job_async`` -- the only member of this duck-type that raises --
+    and ``set_enabled_async`` -- the only member of this duck-type that raises --
     is never called. A guard keyed on a refused WRITE therefore cannot observe
     this state, which is the whole reason the probe exists.
     """
@@ -417,7 +427,7 @@ class _UnreadableCronService(_FakeCronService):
 class TestArmingOnARefusingStore(unittest.IsolatedAsyncioTestCase):
     """`POST /rotation/arm` must report a refused store, never raise into aiohttp.
 
-    `enable_job_async` refuses BEFORE mutating once the store cannot be read.
+    `set_enabled_async` refuses BEFORE mutating once the store cannot be read.
     Untranslated that escapes `_handle_rotation_arm` and becomes a 500, which is
     the one outcome this app forbids everywhere else -- a failure shown as a
     crash rather than as a failure. It reports `ok: False` rather than skipping
@@ -429,10 +439,7 @@ class TestArmingOnARefusingStore(unittest.IsolatedAsyncioTestCase):
         names = [name for names in rotation.TIER_CRONS.values() for name in names]
         svc = _RefusingCronService([_FakeJob(name, False) for name in names])
 
-        class _App(dict):
-            pass
-
-        app = _App(state=SimpleNamespace(crons=svc))
+        app = _bind_cron(self, svc)
 
         class _Req:
             def __init__(self, application):
@@ -469,10 +476,7 @@ class TestArmingWithNothingToWatch(unittest.IsolatedAsyncioTestCase):
         jobs = [_FakeJob(name, True) for name in names]
         svc = _FakeCronService(jobs)
 
-        class _App(dict):
-            pass
-
-        app = _App(state=SimpleNamespace(crons=svc))
+        app = _bind_cron(self, svc)
 
         class _Req:
             def __init__(self, application):
@@ -575,7 +579,7 @@ class TestArmingOnAnAlreadyUnreadableStore(unittest.IsolatedAsyncioTestCase):
     degraded the store to an EMPTY job list without raising, so:
 
       * no job can diverge from the tier map,
-      * `enable_job_async` -- the only raiser on this path -- is never called,
+      * `set_enabled_async` -- the only raiser on this path -- is never called,
       * and the arm would otherwise return 200 `{"ok": True, "changed": []}`.
 
     That 200 is the quiet-versus-broken conflation this app forbids: a gated
@@ -593,10 +597,7 @@ class TestArmingOnAnAlreadyUnreadableStore(unittest.IsolatedAsyncioTestCase):
             "why a write-keyed guard cannot see it",
         )
 
-        class _App(dict):
-            pass
-
-        app = _App(state=SimpleNamespace(crons=svc))
+        app = _bind_cron(self, svc)
 
         class _Req:
             def __init__(self, application):

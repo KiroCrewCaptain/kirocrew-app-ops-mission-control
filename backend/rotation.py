@@ -155,9 +155,9 @@ class AutonomyRule:
         # silence — one typo turning a narrow grant into the blanket one this design refuses to
         # let anyone express.
         #
-        # A malformed narrowing is now a REJECTED rule, not a widened one. `save_rules` surfaces
-        # that as a 400 naming the index, so the operator fixes the typo instead of unknowingly
-        # running with more authority than they asked for. The key being ABSENT is still
+        # A malformed narrowing is now a REJECTED rule, not a widened one: the rule is dropped
+        # on read, so a typo in the owner's ceiling file can only remove authority, never add
+        # it. The key being ABSENT is still
         # "every action" — that is a deliberate choice the operator made by omission, and is
         # what the manual documents.
         if "actions" in data:
@@ -224,69 +224,6 @@ def load_rules() -> list[AutonomyRule]:
             if rule is not None:
                 rules.append(rule)
     return rules
-
-
-def save_rules(raw: list[Any]) -> tuple[bool, str, list[dict[str, Any]]]:
-    """Validate and persist act-rules. Returns ``(ok, error_code, normalized)``.
-
-    The write half of ``load_rules``, and it did not exist: `policy_store.set_rules` had no
-    caller anywhere, so the app's headline `act` mode had no authoring path at all. The UI
-    said "patterns you have explicitly allowlisted with a rule" and then dead-ended at "No
-    rules defined yet." with nothing to click, while the manual told operators to edit
-    `data/config.json` — which the keystone migration ignores once the policy file exists.
-    So every act-mode adopter silently got Propose behavior. Found in review.
-
-    Validation reuses ``AutonomyRule.from_dict`` rather than restating the rules, because
-    that is where "an act-rule may not be a blanket grant" lives. A rule it rejects is
-    refused with an error here instead of being written and silently dropped on the next
-    read — a grant that appears saved but never matches is the failure mode this whole
-    two-key design exists to avoid.
-
-    Returns the NORMALIZED list (what was actually stored), so the UI renders the parsed
-    rules rather than the operator's submission.
-    """
-    if not isinstance(raw, list):
-        return False, "rules_not_a_list", []
-
-    ok, code, normalized = validate_rules(raw)
-    if not ok:
-        return False, code, []
-
-    policy_store.set_rules(normalized)
-    sel().log_api_access(
-        caller="ops-mission-control",
-        operation="rotation.save_rules",
-        outcome="allowed",
-        resources=f"rules={len(normalized)}",
-    )
-    return True, "", normalized
-
-
-def validate_rules(raw: list[Any]) -> tuple[bool, str, list[dict[str, Any]]]:
-    """Validate act-rules WITHOUT persisting. Returns ``(ok, error_code, normalized)``.
-
-    Split out of ``save_rules`` so a caller can check every field in a request before writing
-    ANY of it. ``PUT /settings`` needs that: it wrote ``mode`` first and validated
-    ``autonomy_rules`` second, so a request carrying a valid ``mode=act`` and a malformed rule
-    persisted the mode, returned 400, and left the instance in ``act`` — activating whatever
-    grants were already stored, from a request the operator was told had FAILED. Found in
-    review. Validation is the same code either way, so the two paths cannot disagree.
-    """
-    if not isinstance(raw, list):
-        return False, "rules_not_a_list", []
-
-    normalized: list[dict[str, Any]] = []
-    for index, item in enumerate(raw):
-        if not isinstance(item, dict):
-            return False, f"rule_{index}_not_an_object", []
-        rule = AutonomyRule.from_dict(item)
-        if rule is None:
-            # `from_dict` already logged which invariant failed.
-            return False, f"rule_{index}_invalid", []
-        # Same serializer the read path uses, so what is stored is exactly what
-        # `rules_detail` will hand back to the editor.
-        normalized.append(rule_to_dict(rule))
-    return True, "", normalized
 
 
 def sweep_windows() -> dict[str, Any]:

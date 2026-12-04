@@ -128,3 +128,29 @@ def mount(app: web.Application, ctx: Any = None) -> Any:
 
         app.router.add_route(route.method, PREFIX + route.path, _dispatch)
     return ctx
+
+
+def plant_ceiling(*, mode: str | None = None, rules: list[Any] | None = None) -> Path:
+    """Write the autonomy ceiling as the owner does: by hand, outside the app.
+
+    The app never writes ``ops_mission_control_policy.json`` (ruling D11), so a test that
+    needs a ceiling plants it here, merged over what the file already holds.
+    """
+    import json
+
+    from backend import policy_store
+
+    path = policy_store.policy_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if mode is not None:
+        data["mode"] = mode
+    if rules is not None:
+        data["autonomy_rules"] = rules
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path

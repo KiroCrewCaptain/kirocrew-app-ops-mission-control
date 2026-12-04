@@ -263,16 +263,16 @@ class TestAStoreThatRefusesToWriteIsReportedNotCrashed(unittest.IsolatedAsyncioT
         self.assertEqual(body["code"], "secret_store_corrupt")
         self.assertNotIn("removed", body, "the refusal must not claim a removal verdict")
 
-    async def test_a_refused_ceiling_write_is_a_coded_503(self):
-        """The ceiling is the one value where a silent partial apply is a security state."""
+    async def test_a_refused_fenced_write_is_a_coded_503(self):
+        """A fenced value is one where a silent partial apply is a security state."""
         from backend import policy_store
 
         app = self._owner_app()
         mount(app)
-        with mock.patch.object(policy_store, "set_ceiling", self._refuse):
+        with mock.patch.object(policy_store, "put", self._refuse):
             client = await self._client(app)
             resp = await client.put(
-                "/api/apps/ops-mission-control/settings", json={"mode": "observe"}
+                "/api/apps/ops-mission-control/settings", json={"primary_instance": False}
             )
             self.assertEqual(resp.status, 503)
             body = await resp.json()
@@ -567,10 +567,10 @@ class TestAStoreThatRefusesToWriteIsReportedNotCrashed(unittest.IsolatedAsyncioT
 
         app = self._owner_app()
         mount(app)
-        with mock.patch.object(policy_store, "set_ceiling", _corrupt):
+        with mock.patch.object(policy_store, "put", _corrupt):
             client = await self._client(app)
             resp = await client.put(
-                "/api/apps/ops-mission-control/settings", json={"mode": "observe"}
+                "/api/apps/ops-mission-control/settings", json={"primary_instance": False}
             )
             body = await resp.json()
 
@@ -668,10 +668,10 @@ class TestAStoreThatRefusesToWriteIsReportedNotCrashed(unittest.IsolatedAsyncioT
 
         app = self._owner_app()
         mount(app)
-        with mock.patch.object(policy_store, "set_ceiling", self._refuse):
+        with mock.patch.object(policy_store, "put", self._refuse):
             client = await self._client(app)
             resp = await client.put(
-                "/api/apps/ops-mission-control/settings", json={"mode": "observe"}
+                "/api/apps/ops-mission-control/settings", json={"primary_instance": False}
             )
             body = await resp.json()
 
@@ -684,10 +684,10 @@ class TestAStoreThatRefusesToWriteIsReportedNotCrashed(unittest.IsolatedAsyncioT
         mount(app)
         client = await self._client(app)
         resp = await client.put(
-            "/api/apps/ops-mission-control/settings", json={"mode": "observe"}
+            "/api/apps/ops-mission-control/settings", json={"primary_instance": False}
         )
         self.assertEqual(resp.status, 200)
         body = await resp.json()
 
         self.assertIs(body["ok"], True)
-        self.assertEqual(body["applied"]["mode"], "observe")
+        self.assertIs(body["applied"]["primary_instance"], False)
