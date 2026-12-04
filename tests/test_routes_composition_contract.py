@@ -495,15 +495,20 @@ class TestAStaleClientCannotMoveTheReplacementIncident(_Home):
     async def test_the_board_reads_the_derived_slot_never_the_stored_one(self) -> None:
         incident = self._claim()
         store.update_fields(incident.incident_id, slot_key="ops-mission-control-someone-else")
+        from backend import gateway_api
+        from backend.http_routes import board
+
         asked: list[str] = []
 
-        class _State:
-            @staticmethod
-            def get_slot(key: str) -> None:
-                asked.append(key)
-                return None
+        def _spy(_slots: dict, key: str) -> None:
+            asked.append(key)
+            return None
 
-        response = await routes._handle_state(_request(state=_State()))
+        with (
+            mock.patch.object(gateway_api, "own_slots", mock.AsyncMock(return_value={})),
+            mock.patch.object(board, "_slot_state", _spy),
+        ):
+            response = await routes._handle_state(_request())
         self.assertEqual(response.status, 200)
         self.assertEqual(asked, [routes.canonical_slot_key(incident.incident_id)])
 

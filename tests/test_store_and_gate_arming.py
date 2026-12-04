@@ -155,14 +155,14 @@ class TestTierArming(_HomeIsolated):
         import json
         from pathlib import Path
 
-        from kiro_crew.apps.builtins.ops_mission_control.backend import rotation
+        from backend import rotation
 
         app_dir = Path(rotation.__file__).resolve().parents[1]
         manifest = json.loads((app_dir / "app.json").read_text(encoding="utf-8"))
         message = next(c["message"] for c in manifest["crons"] if c["name"] == "rotation-check")
-        sop = (
-            app_dir.parents[2] / "builtin_skills/ops-mission-control/sops/rotation-check.md"
-        ).read_text(encoding="utf-8")
+        sop = (app_dir / "skills/ops-mission-control/sops/rotation-check.md").read_text(
+            encoding="utf-8"
+        )
         for text in (message, sop[: sop.index("1. `POST /rotation/arm`")]):
             self.assertNotIn("produce NO output and stop", text)
 
@@ -506,9 +506,7 @@ class TestArmingWithNothingToWatch(unittest.IsolatedAsyncioTestCase):
 
 class TestMayBeWatching(unittest.TestCase):
     def test_a_raising_readiness_check_counts_as_maybe_watching(self):
-        from kiro_crew.apps.builtins.ops_mission_control.backend.registry import (
-            OpsProviderRegistry,
-        )
+        from backend.registry import OpsProviderRegistry
 
         class _Src:
             id = "flaky"
@@ -537,10 +535,8 @@ class TestMayBeWatching(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from kiro_crew.apps.builtins.ops_mission_control.backend import providers, secrets
-        from kiro_crew.apps.builtins.ops_mission_control.backend.registry import (
-            OpsProviderRegistry,
-        )
+        from backend import providers, secrets
+        from backend.registry import OpsProviderRegistry
 
         class _Off:
             id = "off"
@@ -700,10 +696,8 @@ class TestServerSideArming(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(by_name["ops-mission-control/reconcile"])
 
     async def test_on_shift_with_no_signal_source_keeps_the_gated_tier_paused(self):
-        from kiro_crew.apps.builtins.ops_mission_control.backend import rotation
-        from kiro_crew.apps.builtins.ops_mission_control.backend.providers.base import (
-            ShiftStatus,
-        )
+        from backend import rotation
+        from backend.providers.base import ShiftStatus
 
         jobs = self._all_jobs(enabled=True)
         svc = _FakeCronService(jobs)
