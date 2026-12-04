@@ -132,7 +132,9 @@ _HISTORIC_SIGNATURES: dict[str, str] = {
     ),
     "_sink_refuses": "(sink: 'Any', action: 'str') -> 'str'",
     "_slack_client": "(request: 'web.Request') -> 'Any | None'",
-    "_slot_state": "(request: 'web.Request', slot_key: 'str') -> 'dict[str, Any] | None'",
+    "_slot_state": (
+        "(slots: 'dict[str, dict[str, Any]]', slot_key: 'str') -> 'dict[str, Any] | None'"
+    ),
     "_store_read_refusal": "(exc: 'Exception', *, code: 'str') -> 'web.Response'",
     "_url_has_userinfo": "(remote: 'str') -> 'bool'",
     "_webhook_reject_status": "(detail: 'str') -> 'int'",
@@ -641,9 +643,7 @@ class TestEverySeamControlsItsCallSites(_Home):
             "signals": lambda: routes._handle_signals(_request()),
             "providers": lambda: routes._handle_providers(_request()),
             "rotation": lambda: routes._handle_rotation(_request()),
-            "rotation_arm": lambda: routes._handle_rotation_arm(
-                _request(state=types.SimpleNamespace(crons=object()))
-            ),
+            "rotation_arm": lambda: routes._handle_rotation_arm(_request()),
             "claim": lambda: routes._handle_claim(_request({"signal": {"id": "x"}})),
             "put_provider_config": lambda: routes._handle_put_provider_config(
                 _owner_request({"site": "datadoghq.eu"}, match={"provider_id": "datadog"})
@@ -654,6 +654,14 @@ class TestEverySeamControlsItsCallSites(_Home):
                 )
             ),
         }
+        # The arm route asks `ctx.cron` before the registry; give it this app's own jobs.
+        from backend import _host
+
+        self.enterContext(
+            mock.patch.object(
+                _host.context(), "cron", types.SimpleNamespace(list_jobs_async=mock.AsyncMock())
+            )
+        )
         for label, call in cases.items():
             with self.subTest(handler=label):
                 with mock.patch.object(routes, "get_registry", side_effect=_SeamReached(label)):

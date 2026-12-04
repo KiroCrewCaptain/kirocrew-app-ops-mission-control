@@ -69,15 +69,18 @@ def _docstrings(tree: ast.Module) -> set[int]:
 
 
 def _code(tree: ast.Module) -> str:
-    """The module's code with every docstring dropped."""
-    docs = _docstrings(tree)
-
-    class _Strip(ast.NodeTransformer):
-        def visit_Expr(self, node: ast.Expr) -> ast.AST | None:  # noqa: N802 - ast API
-            return None if id(node.value) in docs else node
-
-    stripped = _Strip().visit(ast.parse(ast.unparse(tree)))
-    return ast.unparse(stripped)
+    """The module's code with every docstring dropped (mutates *tree*, parsed per call)."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                node.body = body[1:] or [ast.Pass()]
+    return ast.unparse(tree)
 
 
 def _sdk_names(tree: ast.Module) -> list[str]:
