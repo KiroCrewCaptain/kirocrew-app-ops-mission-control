@@ -152,7 +152,7 @@ to fetch what is firing right now.
 
 Also in **Settings**: **Mirror incidents to Slack** posts the board to a channel
 through the Slack connection Kiro Crew already has (the channel must be one you
-added in Kiro Crew's own **Settings > Slack**, since Kiro Crew posts nowhere else
+added in Kiro Crew's own **Settings → Messaging Channels → Slack**, since Kiro Crew posts nowhere else
 for an app); **Notify me on state changes**
 shows desktop notifications; **Share the knowledge ledger with my team** keeps the
 ledger in a git repository you choose; **Only the on-call instance picks up work**

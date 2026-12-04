@@ -220,7 +220,7 @@ def status(client: Any | None = None) -> dict[str, Any]:
     elif not allowed:
         detail = (
             f"Kiro Crew posts for an app only in a channel its owner configured. Add "
-            f"{chan} to the Slack channels in Kiro Crew's Settings > Slack."
+            f"{chan} to the Slack channels in Kiro Crew's Settings → Messaging Channels → Slack."
         )
     else:
         detail = f"Mirroring incidents to {chan}."
