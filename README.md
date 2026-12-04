@@ -144,8 +144,9 @@ to fetch what is firing right now.
 6. When you trust the app with more, raise its **Autonomy** from **Observe** to
    **Propose** (it drafts the action and asks you first) or **Act** (it does it,
    but only for alarms that match an **Act rule**). The app cannot change its own
-   autonomy, so **Settings** shows it and you change it outside the app, in
-   [The autonomy ceiling](#the-autonomy-ceiling) below. Every action is recorded.
+   autonomy: **Settings** shows it, refuses a change and says where to make it, and
+   you change it outside the app, as [The autonomy ceiling](#the-autonomy-ceiling)
+   below says. Every action is recorded.
 
 ![The Handover tab: a headline saying nothing is waiting on you, two incidents in progress and autonomy is observe so nothing will be written to any provider, with Refresh and Copy as text buttons, an empty What keeps happening card and a Coverage card naming the inbound webhook as watched and the unconfigured sources as blind spots](docs/media/use-case-handover-light.png)
 

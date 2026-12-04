@@ -146,7 +146,8 @@ dashboard state or Application; `tests/test_host_stand_ins.py` takes each one aw
 
 - **The autonomy ceiling is not editable in the app** (D11). The owner changes it in
   the ceiling file by hand (README, "The autonomy ceiling"). No Kiro Crew page edits
-  it yet.
+  it yet. The page still offers the mode and act-rule controls, and a change answers
+  the refusal, which names the file; showing them read-only is the next UI release.
 - **A ledger lesson no longer comes up in an ordinary chat's memory recall** (D6), only
   in this app's investigation briefs. The rows the built-in wrote into Crew's memory
   stay there; this app never touches Crew's memory.
@@ -325,6 +326,29 @@ Every change to the built-in since `55439d8770`, up to KiroCrew `main` `2e250367
 | kirodotdev/KiroCrew#38867 | the four crons name one of the app's own two agents (`ops-mission-control-heartbeat` for `rotation-check`, `reconcile` and `ledger-hygiene`; `ops-mission-control-dispatch` for `dispatch` and the investigations it launches), because a host refuses an app's model-turn cron that names no agent | `agents/heartbeat.json`, `agents/dispatch.json` (each prompt names this tree's SOP path), the `agents` list and each cron's `agent` in `app.json`, `tests/fixtures/builtin-app.json`, the manifest contract case, and the spec's section on the crons' agents in `docs/spec.md` |
 | #38037, #38040, #38041 | the test homes come from pytest's `tmp_path`, so a failing `setUp` leaves nothing for the core suite's temp-dir residue guard | not ported: test-only, and this repository runs no residue guard; its tests already isolate the data home (`tests/conftest.py`) |
 | kirodotdev/KiroCrew#46840 | `rotation-check` runs as a script (`backend/crons/rotation_check.py`), so an idle install starts no model turn every 5 minutes, and its entry sets `auto_pause_after_failures: 0`, so a run of failed arm calls never pauses the job that resumes the others | `backend/crons/rotation_check.py`, the entry's `script` and `auto_pause_after_failures` in `app.json`, `tests/fixtures/builtin-app.json` (the wheel copy's manifest at #46840's head), the SOP's note, the script's section of `docs/spec.md`, and `tests/test_rotation_check_script.py`, which registers this tree as an installed record instead of the shipped package. A host without #46840 ignores `auto_pause_after_failures` and keeps its default of 5; the script runs on it all the same |
+
+### Since the 0.1.2 pin (0.2.0)
+
+Every Kiro Crew commit since the adoption pin of `0872a9dd` (kirodotdev/KiroCrew#38867,
+core `fb28a3d3f77`) that touched `src/kiro_crew/apps/builtins/ops_mission_control/`,
+`website/src/apps/ops-mission-control/`, `website/public/app-assets/ops-mission-control/`,
+`src/kiro_crew/builtin_skills/ops-mission-control/`, the module spec or the app's core tests
+(`git log fb28a3d3f77..origin/main -- <those paths>`, main at `9cfaec34dd1`):
+
+| KiroCrew | Built-in change | Here |
+|---|---|---|
+| kirodotdev/KiroCrew#44417 | the ledger pull merges and the unpushed count reads `refs/remotes/origin/<branch>`, never a short `origin/<branch>` a local namesake could shadow | present since #8 (`9599180`), byte for byte in `backend/ledger_sync.py` and `tests/test_omc_ledger_sync_coverage.py` |
+| kirodotdev/KiroCrew#47007 | four lines of the module spec that named Code Review Sage as a sibling | not ported: `docs/spec.md` is the archived design record |
+
+The `apps.opsMissionControl.*` subtree of every dashboard catalog is unchanged since the
+pin. The pre-pin commits #45179, #45006, #43986 and #43881 changed only core's copy of
+the tests and need nothing here. The #37218 row above no longer applies: the ledger index
+is this app's own (ruling D6), so Crew's memory-provider switch has nothing to skip.
+
+Open Kiro Crew pull requests that still edit the wheel copy, as of this release:
+kirodotdev/KiroCrew#47170 (a draft rewording the two poll notes, in the page and the
+catalogs), kirodotdev/KiroCrew#46840 (the rotation-check script, already here since #10)
+and kirodotdev/KiroCrew#32243 (keeping push-only incidents open until cleared, not here).
 
 ## What Kiro Crew keeps doing
 

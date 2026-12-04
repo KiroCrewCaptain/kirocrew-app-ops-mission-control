@@ -15,7 +15,7 @@ tooling the operator never granted. Found in review.
 ``ops_mission_control_policy.json`` at the data-home root, where the built-in kept it, which
 Kiro Crew's own tables keep a READONLY leaf: the agent may read it and never write it. This
 app reads it and never writes it (ruling D11 on kirodotdev/KiroCrew#26967): only the owner
-changes the ceiling, outside the app, and Settings shows it read-only. Every other
+changes the ceiling, outside the app, and a settings write naming it is refused. Every other
 operator-only value (below) lives in ``<data dir>/secrets/operator.json``, inside the
 directory ``app.json`` declares in ``credentialMasks``, so every agent sandbox hides it and the
 agent's file tools refuse it; the authenticated dashboard PUT is its sole writer. A value
