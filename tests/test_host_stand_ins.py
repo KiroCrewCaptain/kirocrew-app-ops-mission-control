@@ -206,8 +206,8 @@ class TestEveryStandInRefuses(unittest.IsolatedAsyncioTestCase):
         absent = _host.missing()
         for name in _host.SDK_NAMES:
             self.assertIn(f"backend_sdk.{name}", absent)
-        self.assertIn("ctx.slack", absent)
-        self.assertIn("ctx.cron", absent)
+        self.assertIn("ctx.data_home", absent)
+        self.assertIn("ctx.entry_point_admission", absent)
 
 
 class TestAppBehaviourWithoutTheHostControls(unittest.IsolatedAsyncioTestCase):

@@ -416,19 +416,19 @@ class TestSettingsRoute(_HomeIsolatedAsync):
 
         ``_handle_put_settings`` applies several keys in sequence, so a validation error
         raised late would leave a half-written settings state. This pins that the refusal
-        happens up front: the mode in the same body must not survive it.
+        happens up front: the primary flag in the same body must not survive it.
         """
         from backend import policy_store, rotation
 
         response = await routes._handle_put_settings(
-            _request({"mode": "propose", "incidentio_user_id": "x" * 129})
+            _request({"primary_instance": False, "incidentio_user_id": "x" * 129})
         )
         self.assertEqual(response.status, 400)
         body = _payload(response)
         self.assertEqual(body["code"], "value_too_long")
         self.assertIn("incidentio_user_id", body["error"])
         self.assertIsNone(policy_store.get(policy_store.INCIDENTIO_USER_KEY))
-        self.assertEqual(rotation.app_mode(), "observe")  # the valid sibling field too
+        self.assertTrue(rotation.is_primary())  # the valid sibling field too
 
     async def test_a_refused_incidentio_identity_write_is_a_coded_503(self):
         """A keystone write the store refuses must surface as a coded refusal.
@@ -466,12 +466,12 @@ class TestSettingsRoute(_HomeIsolatedAsync):
 
         with mock.patch.object(incidentio, "user_exists", return_value=False):
             response = await routes._handle_put_settings(
-                _request({"mode": "propose", "incidentio_user_id": "Stephen Example"})
+                _request({"primary_instance": False, "incidentio_user_id": "Stephen Example"})
             )
         self.assertEqual(response.status, 400)
         self.assertEqual(_payload(response)["code"], "unknown_incidentio_user")
         self.assertIsNone(policy_store.get(policy_store.INCIDENTIO_USER_KEY))
-        self.assertEqual(rotation.app_mode(), "observe")
+        self.assertTrue(rotation.is_primary())
 
     async def test_an_unverifiable_incidentio_identity_is_still_saved(self):
         """No key yet, or the vendor unreachable: the operator is not locked out."""

@@ -652,25 +652,21 @@ class TestLedgerHygieneWiring(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(payload["sync"]["pull"], "")
 
-    async def test_index_helper_survives_having_no_vector_store(self):
-        """Exercises the real helper with no store available."""
-        with mock.patch(
-            "kiro_crew.vector_memory.VectorMemoryStore",
-            side_effect=RuntimeError("faiss unavailable"),
-        ):
+    async def test_index_helper_survives_a_broken_index(self):
+        """Exercises the real helper with the index import failing outright."""
+        from backend import ledger_index
+
+        with mock.patch.object(ledger_index, "import_pending", side_effect=RuntimeError("boom")):
             result = routes._index_ledger_safely()
         self.assertEqual(result, {"scanned": 0, "written": 0, "skipped": 0})
 
-    async def test_persistence_switch_skips_automatic_ledger_index_write(self):
-        """The nightly app sweep must obey the global automatic-write switch."""
-        cfg = mock.MagicMock()
-        cfg.memory.persistence_enabled = False
-        with mock.patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=cfg):
-            with mock.patch("kiro_crew.vector_memory.VectorMemoryStore") as store_cls:
-                result = routes._index_ledger_safely()
+    async def test_the_helper_writes_this_apps_own_index_only(self):
+        """Ruling D6: the hygiene pass builds the app's index, never Crew's memory."""
+        from backend import ledger_index
 
-        store_cls.assert_not_called()
-        self.assertEqual(result, {"scanned": 0, "written": 0, "skipped": 0})
+        with mock.patch.object(ledger_index, "import_pending", return_value={"written": 1}) as imp:
+            self.assertEqual(routes._index_ledger_safely(), {"written": 1})
+        imp.assert_called_once_with()
 
     async def test_a_prune_fault_cannot_cost_the_ledger_push(self):
         """`prune_closed` sits before the push, and making the index read strict gave it a

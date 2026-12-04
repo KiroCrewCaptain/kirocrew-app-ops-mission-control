@@ -325,7 +325,8 @@ def entry_point_admission(ep: Any) -> tuple[bool, str]:
     if not callable(check):
         return False, "this Kiro Crew does not provide plugin admission for an app"
     answer = check(ep)
-    return bool(getattr(answer, "admitted", False)) is True, str(getattr(answer, "reason", ""))
+    # Only a plain ``True`` admits: anything else the answer carries is a refusal.
+    return getattr(answer, "admitted", False) is True, str(getattr(answer, "reason", ""))
 
 
 def app_data_dir(name: str = APP_NAME) -> Path:
@@ -454,11 +455,13 @@ def sanitize_json_values(value: Any) -> Any:
 
 
 def missing() -> list[str]:
-    """Every host control this app uses that the running gateway did not provide."""
+    """The required host controls the running gateway did not provide, for ``ctx.health``.
+
+    Slack is optional (level 47) and says why it is unavailable in its own status; the
+    cron seam is reported by the rotation arm's own 503.
+    """
     absent = [f"backend_sdk.{name}" for name in SDK_NAMES if sdk(name) is None]
-    for name in ("cron", "data_home", "entry_point_admission", "app_token", "gateway_origin"):
+    for name in ("data_home", "entry_point_admission"):
         if seam(name) is None:
             absent.append(f"ctx.{name}")
-    if slack() is None:
-        absent.append("ctx.slack")
     return absent

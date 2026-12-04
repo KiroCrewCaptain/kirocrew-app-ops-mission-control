@@ -1,7 +1,7 @@
 """``_git``'s sandbox-refusal branch: transient must reach the retry, others must not.
 
 Unit-level, unlike ``test_ledger_sync_git.py``'s real-sandbox roundtrip: this mocks
-``sandboxed_spawn_argv_async`` directly so it runs on every host, including one with
+the gateway's ``run_sandboxed_async`` directly so it runs on every host, including one with
 no unprivileged user namespaces. It pins the one behavior a real-sandbox test cannot
 isolate on demand — that a TRANSIENT ``SandboxUnavailableError`` propagates out of
 ``_git`` so ``sync_safely``'s bounded retry can see it, while every other refusal
@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from kiro_crew.sandbox import SandboxUnavailableError
+from kiro_crew.apps.backend_sdk import SandboxUnavailableError
 
 
 class TestGitTransientSandboxRefusal(unittest.IsolatedAsyncioTestCase):
@@ -57,7 +57,7 @@ class TestGitTransientSandboxRefusal(unittest.IsolatedAsyncioTestCase):
         refusal = SandboxUnavailableError(
             "sandbox backend probe still warming", kind="transient", detail="cold cache"
         )
-        with mock.patch.object(ledger_sync, "sandboxed_spawn_argv_async", side_effect=refusal):
+        with mock.patch.object(ledger_sync, "run_sandboxed_async", side_effect=refusal):
             with self.assertRaises(SandboxUnavailableError) as ctx:
                 await ledger_sync._git("status")
         self.assertEqual(ctx.exception.kind, "transient")
@@ -75,7 +75,7 @@ class TestGitTransientSandboxRefusal(unittest.IsolatedAsyncioTestCase):
         refusal = SandboxUnavailableError(
             "no sandbox backend available on this host", kind="no_backend", detail="x"
         )
-        with mock.patch.object(ledger_sync, "sandboxed_spawn_argv_async", side_effect=refusal):
+        with mock.patch.object(ledger_sync, "run_sandboxed_async", side_effect=refusal):
             rc, out, err = await ledger_sync._git("status")
         self.assertEqual(rc, 126)
         self.assertEqual(out, "")

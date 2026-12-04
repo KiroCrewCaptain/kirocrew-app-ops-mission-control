@@ -185,7 +185,7 @@ class TestNoHostImports(unittest.TestCase):
 
     def test_nothing_reads_the_dashboard_state_or_the_gateways_application(self) -> None:
         private = re.compile(
-            r"http_app|\.app\[|\.app\.get\(|['\"]state['\"]\]|DashboardState|_slots\b"
+            r"http_app|\.app\[|\.app\.get\(|DashboardState|\b_slots\b"
             r"|link_slack|notification_bus|notification_rate_limiter|get_slot"
         )
         for path in _files():

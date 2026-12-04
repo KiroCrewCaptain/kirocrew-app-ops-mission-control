@@ -540,8 +540,8 @@ class KeystoneFileBackend:
         # the operator there was nothing to revoke while the live token was still on
         # disk and still working. A raise is the honest answer.
         #
-        # A revoke whose backup rewrite failed left the token in the backup only; a retry
-        # finds nothing to remove here and still clears it there.
+        # A revoke whose backup removal failed left the token in the backup only; a retry
+        # finds nothing to remove here and still removes the backup.
         with self._lock():
             data = self._read_for_update()
             if provider_id not in data:

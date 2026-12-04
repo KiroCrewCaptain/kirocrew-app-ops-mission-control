@@ -403,9 +403,8 @@ class TestTheRoute(unittest.IsolatedAsyncioTestCase):
         from backend import _host
 
         patch, seen = self._recording("_handle_post_ledger")
-        with patch, mock.patch.object(
-            _host, "sanitize_json_values", _host._STAND_INS["validation"]["sanitize_json_values"]
-        ):
+        absent = mock.patch.object(_host, "sdk", lambda name: None)
+        with patch, absent:
             status, payload = await self._post(
                 _call(method="POST", path="/ledger", body_json='{"pattern": "p", "fix": "f"}')
             )

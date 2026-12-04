@@ -93,9 +93,13 @@ class TestTheIndexIsTheAppsOwn(_Env):
         self.assertEqual(path.parent, _host.app_data_dir())
 
     def test_nothing_reaches_crews_memory(self) -> None:
-        source = Path(ledger_index.__file__).read_text(encoding="utf-8")
-        for private in ("vector_memory", "VectorMemoryStore", "memory_provider", "write_episodic("):
-            self.assertNotIn(private, source)
+        import ast
+
+        tree = ast.parse(Path(ledger_index.__file__).read_text(encoding="utf-8"))
+        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        names |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        for private in ("VectorMemoryStore", "write_episodic", "write_episodic_outcome"):
+            self.assertNotIn(private, names)
 
     def test_the_default_index_uses_the_contexts_embedder(self) -> None:
         from backend import _host

@@ -11,7 +11,6 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from typing import cast
 from unittest import mock
 
 from aiohttp import web
@@ -25,18 +24,12 @@ from tests.routes_helpers import (
 
 
 class TestBlockedStateReadsThePublicSlotContract(unittest.IsolatedAsyncioTestCase):
-    """\"Waiting on you" must not depend on a private attribute of another module.
+    """"Waiting on you" must not depend on a private attribute of another module.
 
-    ``_slot_state`` derived ``pending_approval`` by reading ``slot._approval_futures``
-    directly. Review flagged it and was right: a private attribute is not a contract, so a
-    core refactor that renamed it would silently turn "waiting on you" into "progressing" on
-    this board -- the operator stops being told an incident needs them -- with nothing
-    failing anywhere to say so.
-
-    ``_ChatSlot.to_dict()`` is the owner's public serializer and already derives the same
-    fact. These tests pin BOTH that we ask it, and that our answer agrees with the core's
-    across the states that matter -- against the real class, not a stand-in, because a mock
-    would happily agree with a contract that does not exist.
+    The board reads the gateway's own slot projection (the row ``GET /api/chat/slots``
+    lists for this app's token, built by the slot's public serializer), never a slot
+    object. These tests pin that the derived flags agree with the core's projection across
+    the states that matter, against the real class.
     """
 
     def test_no_private_slot_attribute_is_read(self):
@@ -44,19 +37,9 @@ class TestBlockedStateReadsThePublicSlotContract(unittest.IsolatedAsyncioTestCas
         import re
 
         source = inspect.getsource(routes._slot_state)
-        # CODE only. The comment above the fix names `_approval_futures` to record what was
-        # wrong and why, so a bare substring check would forbid explaining the very thing it
-        # enforces -- the same reason this file has a `rendered()` helper on the frontend
-        # side. Strip comments, then look for actual access (attribute or getattr).
         code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
-        access = re.findall(r"\.\s*_approval_futures|getattr\([^)]*_approval_futures", code)
-        self.assertEqual(
-            access,
-            [],
-            "_slot_state must not reach into DashboardState privates -- ask to_dict(), "
-            f"which the core keeps correct. Found: {access}",
-        )
-        self.assertIn("to_dict", code)
+        self.assertEqual(re.findall(r"_approval_futures|getattr\(", code), [])
+        self.assertIn('row.get("pending_approval"', code)
 
     async def test_it_agrees_with_the_core_across_the_approval_lifecycle(self):
         import asyncio
@@ -65,21 +48,9 @@ class TestBlockedStateReadsThePublicSlotContract(unittest.IsolatedAsyncioTestCas
 
         slot = state_mod._ChatSlot("probe")
 
-        class _State:
-            @staticmethod
-            def get_slot(key):
-                return slot
-
-        class _Req:
-            app = {"state": _State()}
-
-        # `cast`, not a real Request: `_slot_state` only ever touches `.app["state"]`, and
-        # building an aiohttp Request to carry one dict would test the framework, not this.
-        request = cast(web.Request, _Req())
-
         def ours() -> bool:
-            state = routes._slot_state(request, "probe")
-            assert state is not None, "the stub always resolves a slot"
+            state = routes._slot_state({"probe": slot.to_dict()}, "probe")
+            assert state is not None, "the row always resolves"
             return bool(state["pending_approval"])
 
         def theirs() -> bool:
@@ -88,7 +59,6 @@ class TestBlockedStateReadsThePublicSlotContract(unittest.IsolatedAsyncioTestCas
         self.assertEqual(ours(), theirs(), "baseline")
         self.assertFalse(ours())
 
-        # A real pending approval, registered the way the core registers one.
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         slot._approval_futures["req-1"] = future
         self.assertEqual(ours(), theirs(), "while an approval is pending")
@@ -98,63 +68,18 @@ class TestBlockedStateReadsThePublicSlotContract(unittest.IsolatedAsyncioTestCas
         self.assertEqual(ours(), theirs(), "after the approval resolves")
         self.assertFalse(ours(), "a resolved approval must stop reading as blocked")
 
-    async def test_a_faulty_serializer_degrades_instead_of_blanking_the_board(self):
-        """This read paints the whole board, so a slot fault must not 500 it."""
+    def test_waiting_for_input_is_read_from_the_open_question_flag(self):
+        def read(row: dict) -> bool:
+            result = routes._slot_state({"probe": row}, "probe")
+            assert result is not None
+            return bool(result["waiting_for_input"])
 
-        class _Exploding:
-            running = True
-            pending_approval = True
-            waiting_for_input = False
-            messages: list = []
-
-            def to_dict(self, **_kw):
-                raise RuntimeError("slot serializer blew up")
-
-        class _State:
-            @staticmethod
-            def get_slot(key):
-                return _Exploding()
-
-        class _Req:
-            app = {"state": _State()}
-
-        result = routes._slot_state(cast(web.Request, _Req()), "probe")
-        assert result is not None, "a serializer fault must still yield a state dict"
-        # Falls back to the PUBLIC attribute, not to the old private reach-in.
-        self.assertTrue(result["pending_approval"])
-
-    def test_waiting_for_input_is_read_from_the_serializer(self):
-        """The chat slot exposes its open-question flag only through ``to_dict()``."""
-
-        class _Slot:
-            running = False
-            messages: list = []
-
-            def __init__(self, public: dict | None):
-                self.public = public
-
-            def to_dict(self, **_kw):
-                if self.public is None:
-                    raise RuntimeError("slot serializer blew up")
-                return self.public
-
-        def read(slot):
-            class _State:
-                @staticmethod
-                def get_slot(key):
-                    return slot
-
-            class _Req:
-                app = {"state": _State()}
-
-            result = routes._slot_state(cast(web.Request, _Req()), "probe")
-            assert result is not None, "the stub always resolves a slot"
-            return result["waiting_for_input"]
-
-        self.assertTrue(read(_Slot({"needs_input": True, "waiting_for_input": True})))
+        self.assertTrue(read({"needs_input": True, "waiting_for_input": True}))
         # A finished turn (assistant spoke last, nothing asked) is not blocked on input.
-        self.assertFalse(read(_Slot({"needs_input": False, "waiting_for_input": True})))
-        self.assertFalse(read(_Slot(None)), "a serializer fault degrades to False")
+        self.assertFalse(read({"needs_input": False, "waiting_for_input": True}))
+
+    def test_a_slot_this_app_does_not_own_is_no_evidence(self):
+        self.assertIsNone(routes._slot_state({}, "probe"))
 
 
 class TestManualClaimResolvesTheSignalServerSide(unittest.IsolatedAsyncioTestCase):

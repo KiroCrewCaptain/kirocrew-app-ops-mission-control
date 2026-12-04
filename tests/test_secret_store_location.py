@@ -101,24 +101,24 @@ class TestTheBuiltInsStoreIsCarriedOver(unittest.TestCase):
         legacy.write_text(json.dumps({"pagerduty": {"token": "other"}}), encoding="utf-8")
         self.assertEqual(secrets.get_secret("pagerduty", "token"), self.token)
 
-    def test_a_revoked_token_is_gone_from_both_copies_and_never_comes_back(self) -> None:
+    def test_a_revoked_token_is_gone_and_the_backup_with_it(self) -> None:
+        """The app cannot rewrite the data-home copy (ruling D11), so a change removes it."""
         legacy = _seed_legacy(self.doc)
         with mock.patch.object(secrets, "sel"):
             self.assertTrue(secrets.delete_secret("pagerduty"))
         self.assertEqual(secrets.get_secret("pagerduty", "token"), "")
-        for path in (secrets.secrets_path(), legacy):
-            with self.subTest(path=path.name):
-                text = path.read_text(encoding="utf-8")
-                self.assertNotIn(self.token, text)
-                self.assertIn("dd-value", text)
+        text = secrets.secrets_path().read_text(encoding="utf-8")
+        self.assertNotIn(self.token, text)
+        self.assertIn("dd-value", text)
+        self.assertFalse(os.path.lexists(legacy), "a revoked token must leave no copy behind")
 
-    def test_a_save_keeps_the_backup_equal_to_the_store(self) -> None:
+    def test_a_save_removes_the_backup_rather_than_rewriting_it(self) -> None:
         legacy = _seed_legacy(self.doc)
         rotated = github_classic(seed=12)
         with mock.patch.object(secrets, "sel"):
             secrets.put_secret("pagerduty", "token", rotated)
-        self.assertEqual(legacy.read_bytes(), secrets.secrets_path().read_bytes())
-        self.assertNotIn(self.token, legacy.read_text(encoding="utf-8"))
+        self.assertFalse(os.path.lexists(legacy))
+        self.assertIn(rotated, secrets.secrets_path().read_text(encoding="utf-8"))
 
     def test_a_first_save_carries_the_store_before_it_writes(self) -> None:
         """A save before any lookup must not publish a store without the built-in's tokens."""
@@ -159,19 +159,24 @@ class TestTheBuiltInsStoreIsCarriedOver(unittest.TestCase):
         self.assertFalse(os.path.lexists(secrets.secrets_path()))
         self.assertEqual(legacy.read_bytes(), before)
 
-    def test_a_revoke_retried_after_a_failed_backup_rewrite_clears_the_backup(self) -> None:
+    def test_a_revoke_retried_after_a_failed_backup_removal_removes_it(self) -> None:
         legacy = _seed_legacy(self.doc)
         backend = secrets.KeystoneFileBackend()
         backend.get("pagerduty", "token")
-        with mock.patch.object(
-            secrets, "publish_through_auth_store_staging", side_effect=OSError(5, "io")
-        ):
+        real_unlink = Path.unlink
+
+        def _failing_unlink(path_self, *args, **kwargs):
+            if Path(path_self) == legacy:
+                raise OSError(5, "io")
+            return real_unlink(path_self, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", _failing_unlink):
             with self.assertRaises(OSError):
                 backend.delete("pagerduty")
         self.assertIn(self.token, legacy.read_text(encoding="utf-8"))
 
         self.assertTrue(backend.delete("pagerduty"))
-        self.assertNotIn(self.token, legacy.read_text(encoding="utf-8"))
+        self.assertFalse(os.path.lexists(legacy))
         self.assertFalse(backend.delete("pagerduty"))
 
 

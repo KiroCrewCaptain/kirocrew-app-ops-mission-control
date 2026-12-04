@@ -301,9 +301,8 @@ class TestLoginResolution(_Env):
             gh_calls = []
 
             def _counting_run(argv, *a, **kw):
-                # Match the whole argv, not argv[0]: sandboxed_spawn_argv PREPENDS a
-                # wrapper, so `gh` is not element 0 and an argv[0] check silently
-                # lets the real `gh` run (observed: it returned the developer's login).
+                # Match the whole argv, not argv[0]: a sandbox wrapper may PREPEND
+                # itself, so `gh` need not be element 0.
                 if "api" in argv and "user" in argv:
                     gh_calls.append(argv)
                 raise AssertionError("no spawn should happen at all on this path")
@@ -313,7 +312,7 @@ class TestLoginResolution(_Env):
             with mock.patch.object(
                 schedule_file.policy_store, "get", return_value="configured-user"
             ) as cfg:
-                with mock.patch.object(schedule_file, "run_limited", side_effect=_counting_run):
+                with mock.patch.object(schedule_file, "run_sandboxed", side_effect=_counting_run):
                     self.assertEqual(schedule_file._resolve_login_sync(), "configured-user")
             self.assertEqual(gh_calls, [], "a configured login must not shell out")
             self.assertTrue(cfg.called)
@@ -325,10 +324,9 @@ class TestLoginResolution(_Env):
         on a machine with no `gh` is pure waste.
 
         Counts only OUR ``gh`` invocations, by patching the module's own
-        ``run_limited`` seam: ``sandboxed_spawn_argv`` makes its own probe
-        (``ssh -V``) on the way in, so a broad ``subprocess.run`` patch counts the
-        sandbox layer's spawns as if they were ours and reports 2 for a single
-        ``gh`` attempt.
+        ``run_sandboxed`` seam: the gateway's sandbox makes its own probe on the way in,
+        so a broad ``subprocess.run`` patch counts the sandbox layer's spawns as if they
+        were ours and reports 2 for a single ``gh`` attempt.
         """
         self._login.stop()
         try:
@@ -337,30 +335,28 @@ class TestLoginResolution(_Env):
             gh_calls = []
 
             def _counting_run(argv, *a, **kw):
-                # Match the whole argv, not argv[0]: sandboxed_spawn_argv PREPENDS a
-                # wrapper, so `gh` is not element 0 and an argv[0] check silently
-                # lets the real `gh` run (observed: it returned the developer's login).
+                # Match the whole argv, not argv[0]: a sandbox wrapper may PREPEND
+                # itself, so `gh` need not be element 0.
                 if "api" in argv and "user" in argv:
                     gh_calls.append(argv)
                     raise OSError("no gh")
-                raise AssertionError(f"unexpected spawn through run_limited: {argv!r}")
+                raise AssertionError(f"unexpected spawn through run_sandboxed: {argv!r}")
 
             with mock.patch.object(schedule_file.policy_store, "get", return_value=""):
-                with mock.patch.object(schedule_file, "run_limited", side_effect=_counting_run):
+                with mock.patch.object(schedule_file, "run_sandboxed", side_effect=_counting_run):
                     self.assertEqual(schedule_file._resolve_login_sync(), "")
                     self.assertEqual(schedule_file._resolve_login_sync(), "")
             self.assertEqual(len(gh_calls), 1, "the miss is cached too")
         finally:
             self._login.start()
 
-    def test_login_lookup_is_routed_through_the_spawn_chokepoint(self) -> None:
-        """test/test_spawn_audit.py requires it, and a rotation check is agent-reachable.
+    def test_login_lookup_is_routed_through_the_gateways_sandbox(self) -> None:
+        """A rotation check is agent-reachable, so its `gh` runs in the gateway's sandbox.
 
         Matched as a CALL (trailing paren) so a docstring mention cannot satisfy it.
         """
         source = Path(schedule_file.__file__).read_text(encoding="utf-8")
-        self.assertIn("sandboxed_spawn_argv(", source)
-        self.assertIn("run_limited(", source)
+        self.assertIn("run_sandboxed(", source)
 
 
 if __name__ == "__main__":

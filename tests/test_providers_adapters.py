@@ -6,7 +6,6 @@ CloudWatch fault or a capped poll is never read as a quiet estate, the GitHub Is
 reads its config off the event loop, and a timed-out ``gh`` is reaped. The provider seam itself (registry, fan-out, redaction) is in ``test_providers.py``.
 """
 
-import asyncio
 import json
 import os
 import shutil
@@ -837,70 +836,45 @@ class TestGitHubIssuesReadsConfigOffTheLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.gh_calls, [])
 
 
-class TestRunGhTimeoutReapsChild(unittest.IsolatedAsyncioTestCase):
-    """A timed-out ``gh`` must be tree-killed and reaped by draining pipes.
+class TestRunGhRunsInTheGatewaysSandbox(unittest.IsolatedAsyncioTestCase):
+    """``gh`` runs through the gateway's sandboxed child, which reaps it past the timeout.
 
-    After ``wait_for`` cancels ``communicate()``, a killed child blocked
-    writing into a full stderr pipe makes a bare ``wait()`` hang the polling
-    task forever — the reap must be a SECOND ``communicate()``.
+    The kill-and-reap of a hung child is the gateway's (``backend_sdk.run_sandboxed_async``);
+    this pins that the adapter hands it the timeout and reports a timeout as a source
+    error rather than raising.
     """
 
-    async def test_timeout_reaps_child_via_communicate_not_wait(self):
-        from kiro_crew import platform_compat
-        from backend.providers import (
-            github_issues,
-        )
+    async def test_the_timeout_is_the_gateways_and_reads_as_a_source_error(self):
+        import subprocess
 
-        class HangProc:
-            # No supported OS can allocate this PID, so the host process table cannot
-            # make the fake child look like it shares the test runner's process group.
-            pid = 99_999_999_999
-            returncode: int | None = None
-            kill_calls = 0
-            wait_calls = 0
-            communicate_calls = 0
+        from backend.providers import github_issues
 
-            async def communicate(self):
-                HangProc.communicate_calls += 1
-                if HangProc.communicate_calls == 1:
-                    raise asyncio.TimeoutError
-                HangProc.returncode = -9
-                return b"", b""
+        seen: list[dict] = []
 
-            def kill(self):
-                HangProc.kill_calls += 1
+        async def fake_run(argv, **kwargs):
+            seen.append({"argv": list(argv), **kwargs})
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
-            async def wait(self):
-                HangProc.wait_calls += 1
-                return -9
-
-        async def fake_spawn(*argv, **kwargs):
-            return HangProc()
-
-        killed: list[tuple[int, int]] = []
-
-        async def fake_tree_kill(pid, sig):
-            killed.append((pid, sig))
-            return True
-
-        with (
-            mock.patch.object(
-                github_issues,
-                "sandboxed_spawn_argv",
-                lambda argv, **kw: (argv, {}, None),
-            ),
-            mock.patch.object(github_issues, "create_subprocess_limited", fake_spawn),
-            mock.patch.object(platform_compat, "kill_process_tree_async", fake_tree_kill),
-        ):
+        with mock.patch.object(github_issues, "run_sandboxed_async", fake_run):
             rc, out, err = await github_issues._run_gh(["issue", "list"])
 
-        self.assertEqual(rc, 1)
-        self.assertEqual(out, "")
+        self.assertEqual((rc, out), (1, ""))
         self.assertIn("timed out", err)
-        self.assertEqual(killed, [(HangProc.pid, platform_compat.SIGKILL)])
-        self.assertEqual(HangProc.kill_calls, 1)
-        self.assertEqual(HangProc.communicate_calls, 2)
-        self.assertEqual(HangProc.wait_calls, 0)
+        self.assertEqual(seen[0]["argv"], ["gh", "issue", "list"])
+        self.assertEqual(seen[0]["timeout"], github_issues._GH_TIMEOUT_SECS)
+
+    async def test_output_is_decoded_and_a_none_returncode_is_zero(self):
+        import subprocess
+
+        from backend.providers import github_issues
+
+        async def fake_run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, None, b"[]\n", b"\xff")
+
+        with mock.patch.object(github_issues, "run_sandboxed_async", fake_run):
+            rc, out, err = await github_issues._run_gh(["issue", "list"])
+        self.assertEqual((rc, out), (0, "[]\n"))
+        self.assertTrue(err)
 
 
 class TestPagerDutyExecuteReadsConfigOffTheLoop(unittest.IsolatedAsyncioTestCase):

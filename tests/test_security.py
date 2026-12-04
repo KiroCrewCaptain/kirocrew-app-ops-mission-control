@@ -637,33 +637,23 @@ class TestCrossPlatform(unittest.TestCase):
         root = Path(ledger_sync.__file__).resolve().parent.parent
         return {name: (root / name).read_text(encoding="utf-8") for name in self.APP_FILES}
 
-    def test_preexec_fn_comes_from_the_shim_not_a_raw_callable(self):
+    def test_every_spawn_is_the_gateways_sandboxed_child(self):
         """``preexec_fn`` is unsupported on Windows — passing ANY callable raises.
 
-        Both spawns route through the shim wrappers (``create_subprocess_limited``
-        for the async git spawn, ``run_limited`` for the sync gh spawn), which
-        deliver the resource caps after ``exec`` and pass no ``preexec_fn`` at all
-        off POSIX — that routing is what makes these spawns portable. Matched as a
-        CALL (trailing paren), not a bare name, so a docstring or comment that
-        merely mentions a wrapper cannot satisfy the pin. Any ``preexec_fn=`` that
-        does appear must come from the shim accessor: a hand-rolled
-        ``preexec_fn=lambda: ...`` would work locally and raise ValueError on
-        every Windows spawn.
+        Both spawns route through the gateway's sandboxed child
+        (``backend_sdk.run_sandboxed_async`` for the git spawn, ``run_sandboxed`` for the
+        gh login probe), which applies the resource caps after ``exec`` and passes no
+        ``preexec_fn`` at all off POSIX. Matched as a CALL (trailing paren), so a docstring
+        mention cannot satisfy it, and no ``preexec_fn=`` may appear at all.
         """
-        wrapper_calls = ("create_subprocess_limited(", "run_limited(", "popen_limited(")
+        wrapper_calls = ("run_sandboxed_async(", "run_sandboxed(")
         for name, src in self._sources().items():
             with self.subTest(file=name):
                 self.assertTrue(
                     any(w in src for w in wrapper_calls),
-                    f"{name}: spawns must route resource limits through a shim wrapper",
+                    f"{name}: spawns must go through the gateway's sandboxed child",
                 )
-                for line in src.splitlines():
-                    if "preexec_fn=" in line:
-                        self.assertIn(
-                            "resource_limit_preexec()",
-                            line,
-                            f"{name}: preexec_fn must come from the shim (Windows-safe)",
-                        )
+                self.assertNotIn("preexec_fn=", src)
 
     def test_no_raw_posix_process_calls(self):
         """Per the platform_compat shim table. `os.kill(pid, 0)` TERMINATES on Windows."""

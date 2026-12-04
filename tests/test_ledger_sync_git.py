@@ -855,11 +855,11 @@ class TestTheAppCommitsUnderItsOwnIdentity(unittest.TestCase):
 
         seen: dict[str, list[str]] = {}
 
-        def _capture(argv, **_kwargs):
+        async def _capture(argv, **_kwargs):
             seen["argv"] = list(argv)
             raise _StopSpawn
 
-        with mock.patch.object(ledger_sync, "sandboxed_spawn_argv", _capture):
+        with mock.patch.object(ledger_sync, "run_sandboxed_async", _capture):
             with contextlib.suppress(_StopSpawn):
                 asyncio.run(ledger_sync._git("commit", "--no-edit", "-q", "-m", "x"))
 
