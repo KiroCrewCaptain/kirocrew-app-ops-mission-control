@@ -164,7 +164,7 @@ class TestNoTokenOfItsOwn(_HomeIsolated):
         self.assertFalse(status["ready"])
         self.assertFalse(status["channel_configured"])
         self.assertIn("C0123456789", status["detail"])
-        self.assertIn("Settings > Slack", status["detail"])
+        self.assertIn("Settings → Messaging Channels → Slack", status["detail"])
 
     def test_status_names_a_gateway_without_the_seam(self) -> None:
         slack_out.set_settings(enabled=True, channel_id="C0123456789")
