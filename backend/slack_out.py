@@ -190,9 +190,11 @@ def status(client: Any | None = None) -> dict[str, Any]:
 
     Distinguishes the failure modes, because each needs a different fix: not enabled
     (flip the toggle), no channel (name one), no Slack seam on this Kiro Crew (update
-    it), Kiro Crew's own Slack integration not connected (configure it — this app holds
-    no token of its own, by design), and a channel the owner has not configured in Kiro
-    Crew's Slack settings (add it there: the gateway posts nowhere else for an app).
+    it), the seam not usable (Kiro Crew's own Slack integration not connected, or the
+    owner has not approved ``permissions.slack`` yet — this app holds no token of its
+    own, by design), and a channel the owner has not configured in Kiro Crew's Slack
+    settings (add it there: the gateway posts nowhere else for an app). Blocking: the
+    seam reads its grant and the owner's channels, so call it off the event loop.
     """
     enabled = bool(policy_store.get(_ENABLED_KEY))
     chan = channel()
@@ -210,9 +212,10 @@ def status(client: Any | None = None) -> dict[str, Any]:
         )
     elif not connected:
         detail = (
-            "Kiro Crew's own Slack integration is not connected, so there is "
-            "nothing to post with. This app deliberately stores no Slack token "
-            "of its own — configure Slack in Settings and it will work here."
+            "Kiro Crew is not posting to Slack for this app. Connect Kiro Crew's own "
+            "Slack integration in Settings, and approve Slack for this app on its page "
+            "in the App Store if Kiro Crew asks. This app deliberately stores no Slack "
+            "token of its own."
         )
     elif not allowed:
         detail = (

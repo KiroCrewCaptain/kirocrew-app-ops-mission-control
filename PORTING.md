@@ -157,6 +157,12 @@ dashboard state or Application; `tests/test_host_stand_ins.py` takes each one aw
   so the thread of an investigation slot an agent created is not linked
   (`slack_thread_replyable: false`), and the board reads live state only for this
   app's own slots.
+- **A board message the built-in posted is not edited in place.** The gateway lets an
+  app edit only a message it posted through `ctx.slack`, so the first change to an
+  incident the built-in mirrored posts a fresh line; the old one stays as it was.
+- **Slack waits for the owner's approval of `permissions.slack`** on a record that
+  predates it: an update that adds the declaration is held until the owner approves it
+  on the app's page, and Settings says so.
 - **The data-home token backup is removed on the first change**, not kept equal: a
   downgrade to the built-in after that change finds no tokens and asks for them.
 
