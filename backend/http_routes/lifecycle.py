@@ -111,34 +111,18 @@ async def _handle_transition(
     refreshed = await asyncio.to_thread(store.get_incident, incident_id)
     if refreshed is not None:
         incident = refreshed
-    # ON THE LOOP, deliberately — NOT `asyncio.to_thread`. Both of these reach
-    # loop-owned objects in `DashboardState`: the link path mutates the slot dicts and
-    # the reverse Slack index, and the notify path ends in `_deliver_note` ->
-    # `_broadcast`, which does `Queue.put_nowait` on every SSE client's queue and
-    # `asyncio.Event.set()`. Those primitives are not thread-safe: `Event.set` resolves
-    # waiter futures through `loop.call_soon`, which CPython documents as callable only
-    # from the loop's own thread (`call_soon_threadsafe` is the cross-thread door). Off
-    # the loop it happens to work — the waiter future is marked done synchronously and
-    # the loop notices on its next poll — which is exactly what makes it the wrong kind
-    # of correct: a latent race that passes every test.
-    #
-    # Running them here is also strictly BETTER for the blocking I/O, which is why
-    # `to_thread` is not needed to protect the loop: `_deliver_note` already offloads its
-    # own disk append via `run_in_executor`, but only when it can see a running loop.
-    # Called from a worker thread it takes the `RuntimeError` fallback and writes to disk
-    # INLINE in that thread — so a thread hop buys no I/O isolation while costing
-    # thread-safety. Deleting both calls is not an option: they carry the replyable-thread
-    # link and the needs-human alert — features, not incidental work — so they are
-    # marshalled instead.
-    thread_linked = slack_out.link_thread_to_investigation(incident, request.app.get("state"))
+    # Both are awaited here, on the loop: the thread link goes through `ctx.slack` and the
+    # needs-human alert through the gateway's push endpoint, each an async call that does
+    # its own blocking work off the loop. They carry the replyable-thread link and the
+    # needs-human alert, features rather than incidental work, so neither is skipped.
+    thread_linked = await slack_out.link_thread_to_investigation(incident)
 
     # The one state change worth interrupting for: an incident now waiting on a person.
     # Only on the EDGE — a transition that leaves the status where it already was is the
     # unchanged condition the noise rule forbids re-notifying for. After Slack and after
     # the write, so it can cost neither.
     if new_status == STATUS_NEEDS_HUMAN and previous_status != STATUS_NEEDS_HUMAN:
-        notify_out.notify_needs_human(
-            request.app.get("state"),
+        await notify_out.notify_needs_human(
             incident.incident_id,
             incident.signal.title,
             incident.blocked_reason,
@@ -302,9 +286,8 @@ async def _handle_dispatch(request: web.Request) -> web.StreamResponse:
     """
     result = await dispatch.run_cycle(
         slack_client=_slack_client(request),
-        # Threaded in for the local notification bus, which lives on gateway state.
-        # Same explicit-dependency rule as the Slack client: no global accessor.
-        state=request.app.get("state"),
+        # This cycle's state changes become desktop notifications (`notify_out`).
+        notify=True,
     )
     payload = result.to_dict()
     # Give the caller a ready-to-use brief per claim so the investigating agent

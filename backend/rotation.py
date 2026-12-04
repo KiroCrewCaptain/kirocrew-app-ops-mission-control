@@ -781,8 +781,9 @@ async def apply_tiers(shift: ShiftStatus, cron_service: Any, *, watching: bool) 
     always-tier job even if the tier map somehow said to. The agent's remaining role is to
     POST, which is why the SOP does not need it to hold ``cron_pause`` at all.
 
-    ``cron_service`` is duck-typed (``list_jobs_async`` + ``raise_if_store_unreadable``
-    + ``enable_job_async``) so tests pass a fake. Returns a summary of what changed, so
+    ``cron_service`` is this app's ``ctx.cron`` (``list_jobs_async`` +
+    ``raise_if_store_unreadable`` + ``set_enabled_async``, App Kit level 27), which lists
+    and changes this app's own jobs only; it is duck-typed so tests pass a fake. Returns a summary of what changed, so
     a caller can stay silent when nothing did.
 
     ``watching`` is False when no signal source is configured. The ``on_shift`` jobs then
@@ -821,7 +822,7 @@ async def apply_tiers(shift: ShiftStatus, cron_service: Any, *, watching: bool) 
     jobs = await cron_service.list_jobs_async(True)
     # THEN refuse an unreadable store, before deciding there is nothing to do.
     #
-    # This is not redundant with `enable_job_async`'s own refusal, because on an
+    # This is not redundant with `set_enabled_async`'s own refusal, because on an
     # unreadable store that call never happens. `_load` degrades a corrupt
     # `crons.json` to an EMPTY job list WITHOUT raising (its `except (OSError,
     # ValueError, TypeError, RecursionError)` arm warns, empties, latches
@@ -853,7 +854,7 @@ async def apply_tiers(shift: ShiftStatus, cron_service: Any, *, watching: bool) 
             continue
         if bool(getattr(job, "enabled", False)) == want:
             continue
-        await cron_service.enable_job_async(getattr(job, "id", ""), enabled=want)
+        await cron_service.set_enabled_async(getattr(job, "id", ""), want)
         changed.append({"name": name, "enabled": want})
 
     if changed:

@@ -20,15 +20,17 @@ it too, with or without a sandbox. The dashboard PUT handler is the only writer 
 opens the path directly (it does not route through the agent gate), so the operator's
 Settings UI still works.
 
-**The built-in's store is carried over once and kept.** The built-in kept the tokens at
-``<data home>/ops_mission_control_secrets.json``, which Kiro Crew's own leaf tables
-mask. The first access with no store in the data directory copies that file's bytes
-there verbatim (owner-only, under the store's lock), and the data-home file is left
-exactly as it was: it is the backup, still masked by Kiro Crew, and what a one-release
-downgrade to the built-in reads. Once the data-directory store exists it is the store
-every lookup reads, and every save or revoke also rewrites the backup to the same
-content while it exists, so a revoked token leaves no copy on disk and a downgrade
-reads the current tokens.
+**The built-in's store is carried over once, then retired on the first change.** The
+built-in kept the tokens at ``<data home>/ops_mission_control_secrets.json``, which Kiro
+Crew's own leaf tables mask. The first access with no store in the data directory copies
+that file's bytes there verbatim (owner-only, under the store's lock), and the data-home
+file is left as it was: until the store changes it holds exactly the same tokens, so a
+one-release downgrade to the built-in reads them. The first save or revoke after that
+removes it. This app cannot rewrite it: a temp beside that file would not be masked, and
+the gateway's staged publish for its masked leaves is not offered to apps (ruling D11 on
+kirodotdev/KiroCrew#26967). Removing it keeps the old promise that a revoked token
+leaves no copy on disk; the cost is that a downgrade after a change finds no tokens and
+asks for them again.
 
 Why not ``config.json``? Because Kiro Crew serves an app's ``data/config.json``
 over ``/api/apps/<name>/config`` **without session auth** — a documented behavior
@@ -53,14 +55,13 @@ import re
 from pathlib import Path
 from typing import Any, Protocol
 
-from ._host import platform_compat
 from .models import CorruptDocumentError
 from ._host import (
     app_data_dir,
     atomic_write,
-    config_dir,
+    data_home,
     ensure_directory,
-    publish_through_auth_store_staging,
+    locked,
     sel,
 )
 
@@ -139,7 +140,7 @@ def secrets_path() -> Path:
 
 def legacy_secrets_path() -> Path:
     """The built-in's store at the data-home root (honors ``KIROCREW_HOME``)."""
-    return config_dir() / LEGACY_SECRETS_FILENAME
+    return data_home() / LEGACY_SECRETS_FILENAME
 
 
 def redact_tokens(text: str) -> str:
@@ -184,32 +185,25 @@ class _SecretLock:
 
     Keyed on the file's OWN path (as a sidecar), so a pinned per-test path locks independently
     of the default home — the pinned-path isolation the backend documents must not be defeated
-    by a shared lock. Routed through `platform_compat.file_lock` for Windows.
+    by a shared lock. Routed through the gateway's lock (`_host.locked`) for Windows.
     """
 
     def __init__(self, secret_path: Path) -> None:
         self._lock_path = secret_path.with_name(secret_path.name + _SECRET_LOCK_SUFFIX)
-        self._fd: int | None = None
+        self._held: Any = None
 
     def __enter__(self) -> "_SecretLock":
         # Owner-only inside the data home (the store's directory is created here first).
         ensure_directory(self._lock_path.parent)
-        self._fd = platform_compat.open_create_or_existing(str(self._lock_path), os.O_RDWR, 0o600)
-        try:
-            platform_compat.acquire_lock(self._fd, exclusive=True)
-        except OSError:
-            os.close(self._fd)
-            self._fd = None
-            raise
+        held = locked(self._lock_path)
+        held.__enter__()
+        self._held = held
         return self
 
     def __exit__(self, *exc: object) -> None:
-        if self._fd is not None:
-            try:
-                platform_compat.release_lock(self._fd)
-            finally:
-                os.close(self._fd)
-                self._fd = None
+        held, self._held = self._held, None
+        if held is not None:
+            held.__exit__(None, None, None)
 
 
 class KeystoneFileBackend:
@@ -490,17 +484,23 @@ class KeystoneFileBackend:
         self._mirror_backup_locked(payload)
 
     def _mirror_backup_locked(self, payload: str) -> None:
-        """Rewrite the built-in's store to *payload* while it exists. Caller holds the lock.
+        """Retire the built-in's store once this store changes. Caller holds the lock.
 
-        It is never created here. Staged in Kiro Crew's masked auth-store staging
-        directory, because that file is masked by its exact name and a temp beside it
-        would not be. A failure propagates after the data-directory store was written,
-        so the caller reports it and a retry rewrites both.
+        It is never created or rewritten here (see the module docstring): it held the
+        same tokens until this change, and after it a revoked token must not stay on
+        disk, so it is removed. *payload* is unused; the name is kept for the callers.
+        A failure propagates after the data-directory store was written, so the caller
+        reports it and a retry removes it.
         """
+        del payload
         legacy = self._legacy_path
         if legacy is None or not os.path.lexists(legacy):
             return
-        publish_through_auth_store_staging(legacy, payload)
+        legacy.unlink()
+        logger.info(
+            "ops-mission-control: the provider store changed, so the data-home copy of "
+            "the built-in's store was removed"
+        )
 
     def _backup_holds(self, provider_id: str) -> bool:
         """Whether the built-in's store still lists *provider_id* (a lenient read)."""

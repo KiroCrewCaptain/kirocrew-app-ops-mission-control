@@ -16,6 +16,7 @@ from aiohttp import web
 
 from .. import (
     companion,
+    gateway_api,
     handover,
     ledger,
     notify_out,
@@ -60,59 +61,41 @@ def canonical_slot_key(incident_id: str) -> str:
     return f"{APP_NAME}-{incident_id}"
 
 
-def _slot_state(request: web.Request, slot_key: str) -> dict[str, Any] | None:
-    """Read an investigation slot's live state IN PROCESS.
+async def _own_slots() -> dict[str, dict[str, Any]]:
+    """The live rows of the chat slots this app owns, or ``{}`` when none can be read.
 
-    Read through the gateway's own ``DashboardState`` rather than by calling our
-    own HTTP API: a handler that HTTP-calls its own server has to carry an auth
-    token and can deadlock the loop under load. Returns ``None`` when the slot
-    does not exist (yet) — which ``slot_watch.derive_status`` treats as "no
+    One ``GET /api/chat/slots`` with this app's own token (``gateway_api.own_slots``):
+    the gateway lists for it only the slots it owns. An investigation slot an agent
+    created is not in the answer, which ``slot_watch.derive_status`` treats as "no
     evidence", never as blocked or as done.
     """
-    if not slot_key:
-        return None
-    state = request.app.get("state")
-    getter = getattr(state, "get_slot", None)
-    if getter is None:
-        return None
     try:
-        slot = getter(slot_key)
-    except Exception:  # noqa: BLE001 — a state read must never 500 the board
-        logger.exception("ops-mission-control: slot lookup failed for %r", slot_key)
-        return None
-    if slot is None:
-        return None
+        return await gateway_api.own_slots()
+    except gateway_api.GatewayUnavailable as exc:
+        logger.debug("ops-mission-control: slot rows unavailable: %s", exc)
+        return {}
 
-    # `to_dict()` is the slot's PUBLIC serializer and it already derives `pending_approval`
-    # from the approval futures (state_parts/slot_transcript.py). Reading `slot._approval_futures` directly is
-    # wrong: a private attribute is not a contract, so a core refactor that renamed it
-    # would silently turn "waiting on you" into "progressing" on this board, with nothing
-    # failing anywhere. Asking the owner is the fix.
-    #
-    # Falls back to the public attribute if `to_dict` is absent or raises: this read paints
-    # the whole board, so it degrades rather than 500s. The fallback is deliberately NOT a
-    # private reach-in — a narrower truth beats a fragile one.
-    pending = bool(getattr(slot, "pending_approval", False))
-    waiting = bool(getattr(slot, "waiting_for_input", False))
-    to_dict = getattr(slot, "to_dict", None)
-    if callable(to_dict):
-        try:
-            public = to_dict()
-            pending = bool(public.get("pending_approval", pending))
-            # `needs_input` is the open-question flag. The serializer's own
-            # `waiting_for_input` is true for any idle assistant-last slot, i.e. every
-            # finished turn, so it would file each finished investigation as blocked.
-            waiting = bool(public.get("needs_input", waiting))
-        except Exception:  # noqa: BLE001 — a slot serializer fault must not blank the board
-            logger.exception("ops-mission-control: slot to_dict() failed for %r", slot_key)
 
+def _slot_state(slots: dict[str, dict[str, Any]], slot_key: str) -> dict[str, Any] | None:
+    """An investigation slot's live state, from the rows :func:`_own_slots` read.
+
+    The gateway's own slot projection already derives ``pending_approval`` from the
+    approval futures and ``needs_input`` (the open-question flag; its own
+    ``waiting_for_input`` is true for any idle assistant-last slot, i.e. every finished
+    turn, so it would file each finished investigation as blocked). Returns ``None``
+    when the slot is not one of this app's (yet).
+    """
+    row = slots.get(slot_key) if slot_key else None
+    if not isinstance(row, dict):
+        return None
+    messages = row.get("messages")
     return {
-        "running": bool(getattr(slot, "running", False)),
-        "pending_approval": pending,
-        "waiting_for_input": waiting,
+        "running": bool(row.get("running", False)),
+        "pending_approval": bool(row.get("pending_approval", False)),
+        "waiting_for_input": bool(row.get("needs_input", False)),
         "messages": [
-            {"role": getattr(m, "role", None) or (m.get("role") if isinstance(m, dict) else None)}
-            for m in (getattr(slot, "messages", None) or [])
+            {"role": m.get("role") if isinstance(m, dict) else None}
+            for m in (messages if isinstance(messages, list) else [])
         ],
     }
 
@@ -171,10 +154,12 @@ async def _handle_state(
     # ONE off-loop read for the reconcile pass. This was `store.open_incidents()` inline,
     # and then called AGAIN inline below — two full parses of the incident index on the
     # event loop, per poll.
-    for inc in await asyncio.to_thread(store.open_incidents):
+    open_now = await asyncio.to_thread(store.open_incidents)
+    slots = await _own_slots() if open_now else {}
+    for inc in open_now:
         slot_key = canonical_slot_key(inc.incident_id)
         await asyncio.to_thread(
-            slot_watch.reconcile, inc.incident_id, _slot_state(request, slot_key)
+            slot_watch.reconcile, inc.incident_id, _slot_state(slots, slot_key)
         )
 
     # Re-read AFTER the reconcile pass, which mutates statuses — so this genuinely is a
@@ -226,17 +211,15 @@ async def _handle_state(
             # is the dashboard's hot poll. ``_ledger_sync_status`` stays synchronous so
             # the tests that call it directly do not have to care.
             "ledger_sync": await asyncio.to_thread(_ledger_sync_status),
-            "slack": slack_out.status(_slack_client(request)),
+            # Off the loop: the gateway's Slack seam reads its grant and the owner's
+            # Slack channels to answer `available` and `allows_channel`.
+            "slack": await asyncio.to_thread(slack_out.status, _slack_client(request)),
             # Local desktop notifications. Rides on ``/state`` for the same reason
-            # Slack's status does: readiness depends on live gateway state (is there a
-            # notification bus in this process), not on config alone — so it cannot be
-            # answered from the unauthenticated config file the panel already has.
-            #
-            # Off the loop, unlike Slack's status: this one PARSES the installed
-            # manifest (to report the declared channels) on top of the config read, and
-            # `/state` is polled continuously by an open dashboard. Same treatment
-            # `_ledger_sync_status` already gets, and for the same reason.
-            "notify": await asyncio.to_thread(notify_out.status, request.app.get("state")),
+            # Slack's status does: readiness depends on the running gateway, not on
+            # config alone — so it cannot be answered from the unauthenticated config
+            # file the panel already has. Off the loop: it PARSES the installed manifest
+            # (to report the declared channels) on top of the config read.
+            "notify": await asyncio.to_thread(notify_out.status),
             # What companion packages are INSTALLED. Reported separately from the
             # provider list because "no companion installed" and "companion
             # installed but rejected by admission" look identical in the provider
@@ -268,10 +251,12 @@ async def _handle_handover(
 
     # Off-loop: a full parse of the incident index, on a request path. Same reason as
     # `/state` — measured 4ms at 100 incidents, 188ms at 5k.
-    for inc in await asyncio.to_thread(store.open_incidents):
+    open_now = await asyncio.to_thread(store.open_incidents)
+    slots = await _own_slots() if open_now else {}
+    for inc in open_now:
         slot_key = canonical_slot_key(inc.incident_id)
         await asyncio.to_thread(
-            slot_watch.reconcile, inc.incident_id, _slot_state(request, slot_key)
+            slot_watch.reconcile, inc.incident_id, _slot_state(slots, slot_key)
         )
 
     providers = await asyncio.to_thread(_provider_catalog, registry)

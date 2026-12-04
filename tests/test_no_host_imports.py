@@ -1,90 +1,45 @@
-"""Only the host shim reaches Kiro Crew, only through ``importlib``, and only by its table.
+"""The app reaches Kiro Crew only through public surfaces.
 
-The gateway's public surface for an app is the ``AppContext`` its hooks get and the
-structural route records the registry accepts. Ops Mission Control also calls gateway
-functions no App Kit seam provides yet (the keystone secret store, the sandbox, the
-credential floor, webhook governance, signed plugin admission, the shared vector store;
-PORTING.md lists each). Those are resolved from the running gateway in
-``backend/_host.py`` alone, by name through ``importlib``, each with a refusing
-stand-in, so a missing one refuses the work instead of breaking the module load. No
-other backend module may import ``kiro_crew`` in any form or name one of its modules,
-and the shim has no ``kiro_crew`` import statement. The table is pinned here, so a new
-reach into the host cannot be added without this test (and PORTING.md) changing.
+An app outside Kiro Crew cannot rely on a private gateway name: it moves with the wheel,
+and the pinned tree then breaks silently on the first release that moves it. So the
+backend reaches the gateway through two public surfaces only, both in
+``backend/_host.py``:
+
+* the App Kit context its routes hook is handed (``ctx``), bound once by
+  ``routes.register_routes``;
+* the backend SDK, ``kiro_crew.apps.backend_sdk``, which ``backend/_host.py`` names by
+  its one spelling and looks up by name (``sdk`` / ``require_sdk``).
+
+So: no module has an ``import kiro_crew`` / ``from kiro_crew ...`` statement or an
+``import_module("kiro_crew...")`` call outside the resolver; the only ``kiro_crew``
+string in code is the SDK package name in the resolver; every name handed to ``sdk(...)``
+is one the SDK publishes at or below the level the app requires; and nothing reads the
+gateway's dashboard state, its Application, or a private attribute of either.
 """
 
 from __future__ import annotations
 
 import ast
 import re
-import tempfile
 import unittest
 from pathlib import Path
 
-BACKEND = Path(__file__).resolve().parents[1] / "backend"
-_SHIM = "_host.py"
-
-#: surface -> (module, names). Each row is a gap PORTING.md names with the seam it needs.
-PINNED_HOST_FUNCTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "platform_compat": (
-        "kiro_crew.platform_compat",
-        (
-            "acquire_lock",
-            "release_lock",
-            "file_lock",
-            "open_create_or_existing",
-            "chmod_safe",
-            "kill_and_reap",
-        ),
-    ),
-    "atomic_write": ("kiro_crew.atomic_write", ("atomic_write",)),
-    "owner_only_files": (
-        "kiro_crew.owner_only_files",
-        ("ensure_directory", "owner_only_opener_for"),
-    ),
-    "config": ("kiro_crew.config.loader", ("config_dir",)),
-    "hidden_leaf_staging": (
-        "kiro_crew.hidden_leaf_staging",
-        ("publish_through_auth_store_staging",),
-    ),
-    "sandbox": (
-        "kiro_crew.sandbox",
-        (
-            "SandboxUnavailableError",
-            "create_subprocess_limited",
-            "sandboxed_spawn_argv",
-            "sandboxed_spawn_argv_async",
-            "run_limited",
-        ),
-    ),
-    "security": ("kiro_crew.security", ("iter_credential_matches",)),
-    "validation": ("kiro_crew.validation", ("sanitize_json_values",)),
-    "webhook_sources": ("kiro_crew.webhook_sources", ("source_refusal",)),
-    "admission": (
-        "kiro_crew.platform.admission",
-        ("evaluate_admission", "load_admission_policy", "seed_default_policy"),
-    ),
-    "app_manager": ("kiro_crew.apps.manager", ("is_app_enabled",)),
-    "notifications": (
-        "kiro_crew.notifications.bus",
-        ("NotificationPayload", "NotificationValidationError"),
-    ),
-    "cron": ("kiro_crew.cron", ("CronStoreUnreadable",)),
-    "vector_memory": ("kiro_crew.vector_memory", ("VectorMemoryStore",)),
-    "memory_config": ("kiro_crew.config.loader", ("KiroCrewConfig",)),
-    "memory_sections": ("kiro_crew.config.memory_sections", ("memory_writes_off_key",)),
-    "memory_provider": (
-        "kiro_crew.memory_provider.resolver",
-        ("builtin_writes_allowed", "note_skip"),
-    ),
-    "embeddings": (
-        "kiro_crew.embeddings",
-        ("PRIORITY_INTERACTIVE", "EmbeddingWork", "embedding_work"),
-    ),
-}
+APP_ROOT = Path(__file__).resolve().parents[1]
+CODE_DIRS = ("backend",)
+_RESOLVER = APP_ROOT / "backend" / "_host.py"
+_SDK = "kiro_crew.apps.backend_sdk"
+_HOST_NAME = re.compile(r"kiro_crew(\.[A-Za-z_]+)*")
 
 
-def _host_imports(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+def _files() -> list[Path]:
+    return sorted(p for d in CODE_DIRS for p in (APP_ROOT / d).rglob("*.py"))
+
+
+def _tree(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def _imports(tree: ast.Module) -> list[str]:
     found: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -96,82 +51,170 @@ def _host_imports(path: Path) -> list[str]:
             name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
             if name in {"import_module", "__import__"} and node.args:
                 arg = node.args[0]
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    if arg.value.split(".")[0] == "kiro_crew":
-                        found.append(arg.value)
+                if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                    found.append(f"<computed import at line {node.lineno}>")
+                elif arg.value.split(".")[0] == "kiro_crew":
+                    found.append(arg.value)
     return found
 
 
-def _host_strings(path: Path) -> list[str]:
-    """String literals naming a ``kiro_crew`` module (what the resolver is handed)."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    return [
-        node.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and re.fullmatch(r"kiro_crew(\.[a-z_]+)*", node.value)
-    ]
+def _docstrings(tree: ast.Module) -> set[int]:
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                ids.add(id(body[0].value))
+    return ids
+
+
+def _code(tree: ast.Module) -> str:
+    """The module's code with every docstring dropped."""
+    docs = _docstrings(tree)
+
+    class _Strip(ast.NodeTransformer):
+        def visit_Expr(self, node: ast.Expr) -> ast.AST | None:  # noqa: N802 - ast API
+            return None if id(node.value) in docs else node
+
+    stripped = _Strip().visit(ast.parse(ast.unparse(tree)))
+    return ast.unparse(stripped)
+
+
+def _sdk_names(tree: ast.Module) -> list[str]:
+    """Every literal name handed to ``sdk`` / ``require_sdk`` / ``_sandbox`` in *tree*."""
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if name not in {"sdk", "require_sdk", "_sandbox"}:
+            continue
+        if node.args and isinstance(node.args[0], ast.Constant):
+            names.append(str(node.args[0].value))
+    return names
 
 
 class TestNoHostImports(unittest.TestCase):
-    def test_no_backend_module_but_the_host_shim_reaches_kiro_crew(self) -> None:
-        files = sorted(BACKEND.rglob("*.py"))
-        self.assertTrue(files, "no backend modules found")
+    def test_no_module_imports_kiro_crew(self) -> None:
+        files = _files()
+        self.assertGreater(len(files), 30, "the scan found too few modules")
         for path in files:
-            if path.name == _SHIM and path.parent == BACKEND:
-                continue
-            with self.subTest(module=path.relative_to(BACKEND.parent).as_posix()):
-                self.assertEqual(_host_imports(path), [])
-                self.assertEqual(_host_strings(path), [])
+            found = _imports(_tree(path))
+            if path == _RESOLVER:
+                # The resolver's one call is `importlib.import_module(SDK)`, on a name
+                # this scan cannot see through.
+                found = [f for f in found if not f.startswith("<computed import")]
+            with self.subTest(module=path.relative_to(APP_ROOT).as_posix()):
+                self.assertEqual(found, [])
 
-    def test_the_host_shim_has_no_import_statement_for_kiro_crew(self) -> None:
-        self.assertEqual(_host_imports(BACKEND / _SHIM), [])
+    def test_the_only_host_name_is_the_backend_sdk_in_the_resolver(self) -> None:
+        for path in _files():
+            tree = _tree(path)
+            allowed = _docstrings(tree)
+            stray = [
+                node.value
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and _HOST_NAME.fullmatch(node.value)
+                and id(node) not in allowed
+            ]
+            expected = [_SDK] if path == _RESOLVER else []
+            with self.subTest(module=path.relative_to(APP_ROOT).as_posix()):
+                self.assertEqual(stray, expected)
 
-    def test_the_host_table_is_pinned(self) -> None:
+    def test_every_sdk_name_is_published_at_the_level_the_app_requires(self) -> None:
+        from kiro_crew.apps import backend_sdk
+
         from backend import _host
 
-        self.assertEqual(_host.HOST_FUNCTIONS, PINNED_HOST_FUNCTIONS)
-        self.assertEqual(set(_host._STAND_INS), set(PINNED_HOST_FUNCTIONS))
-        for surface, (_module, names) in PINNED_HOST_FUNCTIONS.items():
-            with self.subTest(surface=surface):
-                self.assertEqual(set(_host._STAND_INS[surface]), set(names))
+        published = set(backend_sdk.__all__)
+        levels = getattr(backend_sdk, "_EXPORT_LEVELS", {})
+        seen: set[str] = set()
+        for path in _files():
+            for name in _sdk_names(_tree(path)):
+                seen.add(name)
+                with self.subTest(name=name, module=path.relative_to(APP_ROOT).as_posix()):
+                    self.assertIn(name, published)
+                    self.assertLessEqual(
+                        levels.get(name, backend_sdk.BACKEND_SDK_LEVEL), _host.REQUIRED_SDK_LEVEL
+                    )
+        self.assertEqual(seen, set(_host.SDK_NAMES), "SDK_NAMES must list every name used")
 
-    def test_the_shim_names_only_modules_in_its_table(self) -> None:
-        named = set(_host_strings(BACKEND / _SHIM))
-        self.assertEqual(named, {module for module, _names in PINNED_HOST_FUNCTIONS.values()})
-
-    def test_every_pinned_name_exists_on_the_pinned_kiro_crew(self) -> None:
-        """A rename in Kiro Crew shows up here, not as a quiet stand-in in production."""
+    def test_every_sdk_name_resolves_on_the_pinned_kiro_crew(self) -> None:
         from backend import _host
 
-        self.assertEqual(_host.missing(), [])
+        for name in _host.SDK_NAMES:
+            with self.subTest(name=name):
+                self.assertIsNotNone(_host.sdk(name))
+        self.assertEqual([m for m in _host.missing() if m.startswith("backend_sdk.")], [])
+
+    def test_the_resolver_has_no_host_import_of_its_own(self) -> None:
+        tree = _tree(_RESOLVER)
+        names = sorted(
+            {
+                a.name if isinstance(node, ast.Import) else (node.module or "")
+                for node in tree.body
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+                for a in node.names
+            }
+        )
+        self.assertEqual(
+            names,
+            [
+                "__future__",
+                "aiohttp",
+                "contextlib",
+                "dataclasses",
+                "importlib",
+                "json",
+                "logging",
+                "os",
+                "pathlib",
+                "typing",
+            ],
+        )
+
+    def test_the_resolver_offers_no_lookup_of_an_arbitrary_module(self) -> None:
+        from backend import _host
+
+        for name in ("_attr", "host_name", "HOST_FUNCTIONS", "SURFACES", "module"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(_host, name))
+
+    def test_nothing_reads_the_dashboard_state_or_the_gateways_application(self) -> None:
+        private = re.compile(
+            r"http_app|\.app\[|\.app\.get\(|['\"]state['\"]\]|DashboardState|_slots\b"
+            r"|link_slack|notification_bus|notification_rate_limiter|get_slot"
+        )
+        for path in _files():
+            with self.subTest(module=path.relative_to(APP_ROOT).as_posix()):
+                self.assertIsNone(private.search(_code(_tree(path))))
+
+    def test_nothing_names_the_builtin_package(self) -> None:
+        for path in _files():
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(module=path.relative_to(APP_ROOT).as_posix()):
+                self.assertNotIn("apps.builtins", text)
 
     def test_the_scan_sees_each_import_form(self) -> None:
-        """The detector itself: every spelling it must catch is caught."""
-        source = (
-            "import kiro_crew\n"
-            "import kiro_crew.apps as a\n"
-            "from kiro_crew.executors import run_in_embed_pool\n"
+        sample = ast.parse(
+            "import kiro_crew.sandbox\n"
+            "from kiro_crew import security\n"
             "import importlib\n"
-            "importlib.import_module('kiro_crew.embeddings')\n"
-            "__import__('kiro_crew')\n"
-            "from . import kiro_crew_like\n"
-            "import kiro_crewish\n"
+            "importlib.import_module('kiro_crew.apps.manager')\n"
+            "importlib.import_module(name)\n"
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "probe.py"
-            path.write_text(source, encoding="utf-8")
-            self.assertEqual(
-                _host_imports(path),
-                [
-                    "kiro_crew",
-                    "kiro_crew.apps",
-                    "kiro_crew.executors",
-                    "kiro_crew.embeddings",
-                    "kiro_crew",
-                ],
-            )
+        self.assertEqual(
+            _imports(sample),
+            [
+                "kiro_crew.sandbox",
+                "kiro_crew",
+                "kiro_crew.apps.manager",
+                "<computed import at line 5>",
+            ],
+        )
 
 
 if __name__ == "__main__":

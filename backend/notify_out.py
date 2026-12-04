@@ -10,25 +10,12 @@ either an open dashboard tab or a Slack workspace this app deliberately holds no
 token for. A declared permission that produces nothing is exactly the machinery
 that looks deliberate while doing nothing.
 
-**Why in-process, and what that obliges us to replicate.** The HTTP producer
-endpoint (``POST /api/notifications/push``) is unreachable from here, twice over.
-First, it authenticates with an app token whose secret lives at
-``~/.kiro/crew/apps/<name>/.app_secret``, and ``register_builtin_apps`` writes that
-file only for a manifest declaring ``backend.entryPoint``. This app declares
-``backend.routes`` — an in-gateway route module — so no secret exists (verified on
-disk: ``dev-fleet``/``file-explorer``/``workflows`` have one, this app does not).
-Second, even with a secret, a handler that HTTP-calls its own gateway needs an auth
-token and can deadlock the loop under load — the reason ``routes._slot_state`` and
-``slack_out.link_thread_to_investigation`` already read through ``DashboardState``
-instead.
-
-That makes the decision forced, not preferred: we push in-process, and we therefore
-owe the two guards the HTTP handler owns. ``_push`` replicates BOTH — the
-manifest-declared-channel check, and the rate limiter — and uses the SAME
-``AppRateLimiter`` instance off gateway state rather than a fresh one, so the
-in-process path and any future HTTP push share one 30-per-300s budget instead of
-two. A local-first app must not gain an unthrottled notification path, and the
-cheapest way to guarantee that is to consume the same tokens.
+**Through the gateway's own producer endpoint.** Every note goes to ``POST
+/api/notifications/push`` with this app's own token (``ctx.app_token()``, App Kit level 5),
+which every app may reach: the gateway names this app as the source from the verified
+token, refuses an undeclared channel and a disabled app, and holds every producer to one
+per-app rate limit. The built-in pushed onto the bus in process and had to copy those
+guards; an external app has the endpoint, so it uses the endpoint and copies nothing.
 
 **One push per STATE CHANGE, never per tick.** The dispatch cron runs every 120
 seconds. ``SKILL.md``'s noise discipline forbids re-notifying for an unchanged
@@ -45,8 +32,8 @@ reader does not "fix" the omission.
 **Silent by default.** ``notify_enabled`` absent reads as False, so every existing
 install stays quiet until an operator turns this on in Settings.
 
-**Everything outbound runs both redaction passes here** as well as the central one in
-``DashboardState._deliver_note``. Titles and bodies carry provider text, and the note
+**Everything outbound runs both redaction passes here** as well as the gateway's central
+one. Titles and bodies carry provider text, and the note
 lands in the OS notification centre and in persisted JSONL — a separate egress boundary
 from the Slack board, registered in ``security_posture._REDACTION_SINKS``. Both passes,
 because core ``security.redact`` alone leaves a provider ``?api_key=`` in a URL intact;
@@ -74,7 +61,7 @@ from .providers import (
 # a mocked "app is enabled" silently did not apply and every push test failed with "0
 # notifications" depending only on test order. Binding here makes the gate patchable by
 # identity (``mock.patch.object(notify_out, ...)``) and immune to that.
-from ._host import NotificationPayload, NotificationValidationError, is_app_enabled
+from . import gateway_api
 from ._host import own_manifest as _own_manifest
 from ._text import grapheme_boundary as _grapheme_boundary
 
@@ -130,16 +117,6 @@ def set_settings(*, enabled: bool | None = None) -> None:
     set_top_level(_ENABLED_KEY, bool(enabled))
 
 
-def bus_from_state(state: Any | None) -> Any | None:
-    """Pull the live notification bus off gateway state, tolerating its absence.
-
-    Threaded in from the route layer for the same reason ``slack_out.client_from_state``
-    is: Kiro Crew has no global state accessor (state is per ``web.Application``), and an
-    explicit dependency is what lets every push be tested without a gateway.
-    """
-    return getattr(state, "notification_bus", None) if state is not None else None
-
-
 def declared_channels() -> list[dict[str, str]]:
     """The channels this app's INSTALLED manifest declares, for Settings to render.
 
@@ -176,17 +153,16 @@ def declared_channels() -> list[dict[str, str]]:
     ]
 
 
-def status(state: Any | None = None) -> dict[str, Any]:
+def status() -> dict[str, Any]:
     """Why this channel is or is not usable — surfaced in Settings.
 
     Distinguishes the two failure modes because they need different fixes: off (flip
-    the toggle) and no bus (this is not the gateway process — a CLI or test run holds
-    no ``DashboardState``, so there is nothing to push through and no operator action
-    would change that).
+    the toggle) and no way to reach the gateway's push endpoint (this Kiro Crew hands the
+    app no token or origin, which no operator action in this app would change).
+    ``bus_available`` keeps the field name the page reads.
     """
     enabled = bool(read_config().get(_ENABLED_KEY))
-    bus = bus_from_state(state)
-    bus_available = bus is not None
+    bus_available = gateway_api.available()
     if not enabled:
         detail = (
             "Off. Turn on to get a desktop notification when an incident needs you, "
@@ -194,9 +170,9 @@ def status(state: Any | None = None) -> dict[str, Any]:
         )
     elif not bus_available:
         detail = (
-            "The notification bus is not available in this process, so nothing can be "
-            "delivered. It lives on the running gateway — if the dashboard is up and "
-            "this persists, check the gateway log."
+            "This Kiro Crew gives the app no way to reach its notification endpoint, so "
+            "nothing can be delivered. If the dashboard is up and this persists, check "
+            "the gateway log."
         )
     else:
         detail = "Notifying you on state changes only — never on a quiet heartbeat."
@@ -254,8 +230,7 @@ def _clip(text: str, limit: int) -> str:
     return text[:cut].rstrip() + "…"
 
 
-def _push(
-    state: Any | None,
+async def _push(
     channel_id: str,
     title: str,
     body: str,
@@ -267,42 +242,27 @@ def _push(
 ) -> bool:
     """The single chokepoint. Returns whether a note was delivered; never raises.
 
-    The order of the gates mirrors ``dashboard/handlers/notifications_push.py``
-    deliberately — two paths that check the same things in a different order drift, and
-    the drift is invisible until one of them lets something through. So:
+    The note goes to the gateway's own producer endpoint, ``POST
+    /api/notifications/push``, with this app's own token (``gateway_api``). The gateway
+    makes the three checks the built-in had to copy while it pushed onto the bus in
+    process: it refuses an app the owner disabled, a channel the manifest does not
+    declare, and a push past the per-app rate limit, and it names this app as the
+    source from the verified token. This module keeps only its own two:
 
-    1. ``is_app_enabled`` — deny-by-default, the same call ``routes._require_enabled``
-       makes on every request.
-    2. The channel must be DECLARED in the installed manifest. This is the guard the
-       HTTP handler owns and the in-process path would otherwise skip entirely.
-    3. Register lazily, once, exactly as the handler does — re-registering on every
-       push would stomp a runtime priority override.
-    4. Validate BEFORE the limiter. An invalid payload delivers nothing, so it must not
-       drain the budget and then throttle a legitimate note (the handler's reasoning,
-       kept verbatim in spirit).
-    5. Consume from the limiter ON STATE, not a fresh one, so both paths share one
-       30-per-300s budget.
+    1. Off unless the operator turned it on (:func:`configured`).
+    2. The channel must be DECLARED in this copy's manifest. A push at an undeclared id
+       is a bug in THIS module, so it is logged loudly instead of sent for the gateway
+       to refuse.
 
-    Every lookup is ``getattr``-guarded: a state with no bus, no limiter, or an
-    unreadable manifest is a quiet False, exactly as ``slack_out`` treats a missing
-    Slack client. The persist future is deliberately NOT awaited — this is a
-    fire-and-forget producer like the legacy system callers, and the future belongs to
-    whoever pushed last.
+    Titles and bodies are redacted and clipped here as well as centrally: this text
+    starts in a third-party provider's alarm payload and ends up in the OS notification
+    centre and on disk.
     """
-    if not configured():
-        return False
-    bus = bus_from_state(state)
-    if bus is None:
-        return False
-
     try:
-        if not is_app_enabled(APP_NAME):
+        if not configured():
             return False
-
-        declared = {ch["id"]: ch["default_priority"] for ch in declared_channels()}
+        declared = {ch["id"] for ch in declared_channels()}
         if channel_id not in declared:
-            # A push at an undeclared id is a bug in THIS module, not an operator
-            # problem — say so loudly in the log rather than inventing a channel.
             logger.warning(
                 "ops-mission-control: refusing to push to undeclared channel %r "
                 "(declared: %s)",
@@ -310,52 +270,33 @@ def _push(
                 sorted(declared),
             )
             return False
-
-        full_channel = f"{APP_NAME}.{channel_id}"
-        if not bus.is_registered(full_channel):
-            bus.register_channel(full_channel, declared[channel_id])
-
-        payload = NotificationPayload(
-            source=f"app:{APP_NAME}",
-            channel=full_channel,
-            # Redacted HERE as well as centrally in ``_deliver_note``: this text starts
-            # in a third-party provider's alarm payload and ends up in the OS
-            # notification centre and on disk.
-            title=_clip(_redacted(title), _MAX_TITLE_CHARS),
-            body=_clip(_redacted(body), _MAX_BODY_CHARS),
-            priority=priority,
-            group_key=group_key,
-            url=url,
-            ttl=ttl,
-        )
-        try:
-            payload.validate()
-        except NotificationValidationError as exc:
-            logger.warning(
-                "ops-mission-control: dropped an invalid notification on %s: %s",
-                full_channel,
-                exc,
-            )
+        if not gateway_api.available():
             return False
-
-        limiter = getattr(state, "notification_rate_limiter", None)
-        if limiter is not None and not limiter.allow(APP_NAME):
-            logger.info(
-                "ops-mission-control: notification rate limit reached, dropping a %s note",
-                channel_id,
-            )
-            return False
-
-        bus.push(payload)
+        payload: dict[str, Any] = {
+            "channel": channel_id,
+            "title": _clip(_redacted(title), _MAX_TITLE_CHARS),
+            "body": _clip(_redacted(body), _MAX_BODY_CHARS),
+            "group_key": group_key,
+        }
+        if priority is not None:
+            payload["priority"] = priority
+        if url is not None:
+            payload["url"] = url
+        if ttl is not None:
+            payload["ttl"] = ttl
+        answer = await gateway_api.push_notification(payload)
     except Exception as exc:  # noqa: BLE001 — never fatal to a cycle or a transition
         logger.warning("ops-mission-control: notification push failed: %s", exc)
+        return False
+    if not answer.ok:
+        logger.info(
+            "ops-mission-control: the gateway refused a %s note (%s)", channel_id, answer.error
+        )
         return False
     return True
 
 
-def notify_needs_human(
-    state: Any | None, incident_id: str, title: str, blocked_reason: str = ""
-) -> bool:
+async def notify_needs_human(incident_id: str, title: str, blocked_reason: str = "") -> bool:
     """An incident just started waiting on a person.
 
     Critical priority, because it is the one state in this app that blocks an agent
@@ -368,8 +309,7 @@ def notify_needs_human(
     """
     reason = blocked_reason.replace("_", " ").strip()
     body = f"{title}\n\n{reason}" if reason else title
-    return _push(
-        state,
+    return await _push(
         CHANNEL_WAITING_ON_YOU,
         f"{incident_id} is waiting on you",
         body,
@@ -377,7 +317,7 @@ def notify_needs_human(
     )
 
 
-def notify_source_unhealthy(state: Any | None, source_id: str, detail: str) -> bool:
+async def notify_source_unhealthy(source_id: str, detail: str) -> bool:
     """A signal source stopped answering, on the cycle it flipped.
 
     The ``group_key`` is the source id rather than an incident id: consecutive
@@ -385,8 +325,7 @@ def notify_source_unhealthy(state: Any | None, source_id: str, detail: str) -> b
     rendering. Body carries the backend's verbatim reason — this module invents no
     diagnosis of a provider it cannot see.
     """
-    return _push(
-        state,
+    return await _push(
         CHANNEL_SOURCE_HEALTH,
         f"{source_id} stopped answering",
         (
@@ -397,7 +336,7 @@ def notify_source_unhealthy(state: Any | None, source_id: str, detail: str) -> b
     )
 
 
-def notify_incidents_released(state: Any | None, incident_ids: list[str]) -> int:
+async def notify_incidents_released(incident_ids: list[str]) -> int:
     """Work released for re-pickup because its investigation went idle.
 
     Passive and TTL'd: it is worth knowing, and it is not worth interrupting for. One
@@ -406,8 +345,7 @@ def notify_incidents_released(state: Any | None, incident_ids: list[str]) -> int
     """
     pushed = 0
     for incident_id in incident_ids:
-        if _push(
-            state,
+        if await _push(
             CHANNEL_INCIDENT_RELEASED,
             f"{incident_id} was released for re-pickup",
             (

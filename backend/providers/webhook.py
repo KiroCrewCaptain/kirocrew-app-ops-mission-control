@@ -40,8 +40,7 @@ from ..secrets import (
     get_secret,
     has_secrets,
 )
-from .._host import APP_NAME as SOURCE_OPS_MISSION_CONTROL
-from .._host import source_refusal, webhook_source
+from .._host import webhook_source
 
 logger = logging.getLogger(__name__)
 
@@ -346,10 +345,14 @@ def enqueue(raw_body: bytes, signature: str) -> tuple[bool, str]:
     """Verify and queue a delivery. Returns ``(accepted, detail)``."""
     # The ``webhooks`` governance scope names the sources that may deliver; in an
     # LTS build none may until a policy names one (RFC LTS edition,
-    # Red "Webhooks by source"). The gateway's ``ctx.webhook_source`` answers under
-    # this app's name when it has the seam; an older gateway is asked by name.
+    # Red "Webhooks by source"). The gateway's ``ctx.webhook_source`` (App Kit level 7)
+    # answers under this app's own name; a gateway without it refuses every delivery.
     seam = webhook_source()
-    refusal = seam.refusal() if seam is not None else source_refusal(SOURCE_OPS_MISSION_CONTROL)
+    refusal = (
+        seam.refusal()
+        if seam is not None
+        else "webhooks governance unavailable on this Kiro Crew (fail-closed)"
+    )
     if refusal:
         return False, refusal
     if not provider_enabled(PROVIDER_ID):

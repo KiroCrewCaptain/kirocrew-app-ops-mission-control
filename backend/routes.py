@@ -228,42 +228,23 @@ def _served_call(method: str, path: str) -> _host.Handler:
 
 
 def _index_ledger_safely() -> dict[str, int]:
-    """Project new ledger entries into the vector store. Never raises.
+    """Bring this app's ledger index level with the ledger. Never raises.
 
-    Resolves the store here rather than holding one open: an install with no vector
-    store (model still downloading, or a deliberately minimal setup) must complete
-    hygiene exactly as before. Mirrors ``dispatch._attach_similar_safely``.
+    The index is this app's own (``ledger_index``, ruling D6 on kirodotdev/KiroCrew#26967),
+    embedded with the gateway's shared embedder when it can serve; without one the rows
+    are kept for keyword recall and embedded on a later pass. Hygiene completes exactly as
+    before either way. Mirrors ``dispatch._attach_similar_safely``.
     """
     from . import ledger_index
 
-    store_obj = None
     try:
-        KiroCrewConfig = _host.host_name("memory_config", "KiroCrewConfig")
-        memory_writes_off_key = _host.host_name("memory_sections", "memory_writes_off_key")
-        VectorMemoryStore = _host.host_name("vector_memory", "VectorMemoryStore")
-
-        cfg = KiroCrewConfig.load()
-        # This helper is the automatic writer's service boundary. Keep the gate
-        # ahead of store construction: init creates or migrates memory.db, so a
-        # disabled persistence switch must leave no write-side effect behind.
-        # memory.writes_enabled stops it the same way as memory.persistence_enabled.
-        if memory_writes_off_key(cfg.memory) is not None:
-            return {"scanned": 0, "written": 0, "skipped": 0}
-        store_obj = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
-        store_obj.init()
-        return ledger_index.import_pending(store_obj)
-    except Exception:  # noqa: BLE001 — no store, or a broken one, is a supported state
+        return ledger_index.import_pending()
+    except Exception:  # noqa: BLE001 — no index, or a broken one, is a supported state
         logger.debug(
             "ops-mission-control: ledger indexing unavailable; hygiene still ran",
             exc_info=True,
         )
         return {"scanned": 0, "written": 0, "skipped": 0}
-    finally:
-        if store_obj is not None:
-            try:
-                store_obj.close()
-            except Exception:  # noqa: BLE001
-                logger.debug("ops-mission-control: vector store close failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -480,12 +461,12 @@ def _report_health(ctx: Any) -> None:
     level = _host.sdk_level(ctx)
     if level < _host.REQUIRED_SDK_LEVEL:
         mark(
-            f"App Kit level {level} < {_host.REQUIRED_SDK_LEVEL}: the owner gate is missing, "
-            "so every settings and secret write is refused"
+            f"App Kit level {level} < {_host.REQUIRED_SDK_LEVEL}: the seams this app needs "
+            "are missing, so every operation that reaches one is refused"
         )
     absent = _host.missing()
     if absent:
-        mark("host functions missing (each refuses): " + ", ".join(absent))
+        mark("host controls missing (each refuses): " + ", ".join(absent))
 
 
 def register_routes(ctx: Any) -> list[_host.Route]:

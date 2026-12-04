@@ -1,4 +1,4 @@
-"""Each lock closes its descriptor when ``acquire_lock`` raises ``OSError``."""
+"""Each lock closes its descriptor when the gateway's ``file_lock`` raises ``OSError``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from backend import ledger, policy_store, providers, secrets, store
-from backend._host import platform_compat
 
 LOCK_NAMES = ["ledger", "index", "policy", "config", "secret"]
 
@@ -30,15 +29,18 @@ def _make(name: str, tmp_path: Path):
 @pytest.fixture
 def opened(monkeypatch):
     """Records (path, fd) for every lock file the locks open."""
+    from kiro_crew.apps import backend_sdk
+
     seen: list[tuple[str, int]] = []
-    real = platform_compat.open_create_or_existing
+    real = backend_sdk.open_lock_file
 
-    def spy(path, *args, **kwargs):
-        fd = real(path, *args, **kwargs)
-        seen.append((path, fd))
-        return fd
+    @contextlib.contextmanager
+    def spy(path, **kwargs):
+        with real(path, **kwargs) as fd:
+            seen.append((str(path), fd))
+            yield fd
 
-    monkeypatch.setattr(platform_compat, "open_create_or_existing", spy)
+    monkeypatch.setattr(backend_sdk, "open_lock_file", spy)
     return seen
 
 
@@ -56,7 +58,7 @@ async def test_successful_lock_closes_fd_on_exit(name, tmp_path, opened):
     lock = _make(name, tmp_path)
     with lock:
         assert _is_open(opened[-1][1])
-    assert lock._fd is None
+    assert lock._held is None
     assert not _is_open(opened[-1][1])
 
 
@@ -69,7 +71,7 @@ async def test_failed_acquire_closes_fd_and_reraises(name, tmp_path, opened):
             with pytest.raises(OSError):
                 contender.__enter__()
             fd = opened[-1][1]
-            assert contender._fd is None
+            assert contender._held is None
             assert not _is_open(fd)
         finally:
             with contextlib.suppress(OSError):
@@ -86,7 +88,7 @@ async def test_lock_is_usable_after_a_failed_acquire(name, tmp_path, opened):
                 _make(name, tmp_path).__enter__()
             failed_fd = opened[-1][1]
         with _make(name, tmp_path) as lock:
-            assert lock._fd is not None
+            assert lock._held is not None
     finally:
         if failed_fd is not None:
             with contextlib.suppress(OSError):

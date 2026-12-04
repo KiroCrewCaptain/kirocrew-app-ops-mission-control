@@ -6,9 +6,10 @@ calls ``handler(request, ctx)``. :func:`mount` does the same on a test's own
 ``web.Application``, with aiohttp's router doing the matching under the same
 prefix, so a test request uses the URL a dashboard request uses.
 
-:func:`make_ctx` builds the context at App Kit level 1 with the host's real
-``ScrubSDK``, ``AuditSDK`` and ``EmbedSDK`` (Kiro Crew is a pinned test
-dependency) and the host's own owner gate.
+:func:`make_ctx` builds the context at the pinned Kiro Crew's App Kit level with the
+host's real ``ScrubSDK``, ``AuditSDK`` and ``EmbedSDK`` (Kiro Crew is a pinned test
+dependency), the host's own owner gate, data home and plugin admission. It has no cron
+seam, no Slack seam and no app token unless a test gives it one.
 """
 
 from __future__ import annotations
@@ -38,10 +39,12 @@ class FakeCtx:
     """The hook context, as ``AppContext`` shapes it, for one test."""
 
     name: str = APP_NAME
-    sdk_level: int = 1
+    sdk_level: int = field(default_factory=lambda: _host_level())
     scrub: Any = None
     audit: Any = None
     embed: Any = None
+    cron: Any = None
+    slack: Any = None
     http_app: Any = None
     health: FakeHealth = field(default_factory=FakeHealth)
     fixed_data_dir: Path | None = None
@@ -51,6 +54,19 @@ class FakeCtx:
         from kiro_crew.apps.context import AppContext
 
         return await AppContext.require_owner(self, request, operation)  # type: ignore[arg-type]
+
+    def entry_point_admission(self, ep: Any) -> Any:
+        """The host's own level-26 plugin admission (``AppContext.entry_point_admission``)."""
+        from kiro_crew.apps.context import AppContext
+
+        return AppContext.entry_point_admission(self, ep)  # type: ignore[arg-type]
+
+    @property
+    def data_home(self) -> Path:
+        """The host's level-26 ``ctx.data_home``: the data home ``KIROCREW_HOME`` names."""
+        from kiro_crew.config.paths import config_dir
+
+        return Path(config_dir())
 
     @property
     def data_dir(self) -> Path:
@@ -67,6 +83,13 @@ class FakeCtx:
         from kiro_crew.apps.manager import app_dir
 
         return Path(app_dir(self.name)) / "data"
+
+
+def _host_level() -> int:
+    """The pinned Kiro Crew's App Kit level."""
+    from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
+
+    return APP_SDK_LEVEL
 
 
 def make_ctx(**overrides: Any) -> FakeCtx:

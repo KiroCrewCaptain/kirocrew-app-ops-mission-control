@@ -4,13 +4,14 @@
 # needs only the stdlib and aiohttp, which the gateway already provides, and the
 # gateway itself.
 #
-# Kiro Crew is a TEST dependency here, pinned to one commit of its public source:
-# the built-in's suite exercises the host's real sandbox, keystone staging, cron
-# service, notification bus, vector store and security event log, and so does
-# this one. The app's backend still imports none of it (tests/test_no_host_imports.py);
-# it reaches the host only through backend/_host.py, by name.
+# Kiro Crew is a TEST dependency here, pinned to one commit of its public source (App
+# Kit level 46): the suite exercises the host's real backend SDK (its sandboxed child,
+# file helpers, lock, credential scan and sanitizer), its scrubber, audit sink, embedder,
+# owner gate and plugin admission. The app's backend still imports none of it
+# (tests/test_no_host_imports.py); it reaches the host only through backend/_host.py:
+# the hook context and the backend SDK, by name.
 aiohttp==3.14.3
 pytest==9.0.3
 pytest-asyncio==0.21.2
 flake8==7.5.0
-kirocrew @ https://github.com/kirodotdev/KiroCrew/archive/2e2503671fed2ca0b5c76bcf158e75fe34eae0e7.tar.gz
+kirocrew @ https://github.com/kirodotdev/KiroCrew/archive/9cfaec34dd169abf04f0d4304b96991fc1faba92.tar.gz

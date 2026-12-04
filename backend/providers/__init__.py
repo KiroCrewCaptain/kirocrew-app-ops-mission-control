@@ -13,13 +13,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any
 
-from .._host import platform_compat
 from ..models import CorruptDocumentError
-from .._host import app_data_dir, atomic_write
+from .._host import app_data_dir, atomic_write, locked
 
 logger = logging.getLogger(__name__)
 
@@ -51,30 +49,23 @@ class _ConfigLock:
     `policy_store._PolicyLock`, and the keystone secret backend) already learned this; this was
     the last read-modify-write left unlocked. Found in review.
 
-    Routed through `platform_compat.file_lock` so it works on Windows, where `fcntl` is absent.
+    Routed through the gateway's lock (`_host.locked`) so it works on Windows, where `fcntl` is absent.
     """
 
     def __init__(self) -> None:
-        self._fd: int | None = None
+        self._held: Any = None
 
     def __enter__(self) -> "_ConfigLock":
         lock_file = app_data_dir(APP_NAME) / _CONFIG_LOCK_FILENAME
-        self._fd = platform_compat.open_create_or_existing(str(lock_file), os.O_RDWR, 0o600)
-        try:
-            platform_compat.acquire_lock(self._fd, exclusive=True)
-        except OSError:
-            os.close(self._fd)
-            self._fd = None
-            raise
+        held = locked(lock_file)
+        held.__enter__()
+        self._held = held
         return self
 
     def __exit__(self, *exc: object) -> None:
-        if self._fd is not None:
-            try:
-                platform_compat.release_lock(self._fd)
-            finally:
-                os.close(self._fd)
-                self._fd = None
+        held, self._held = self._held, None
+        if held is not None:
+            held.__exit__(None, None, None)
 
 
 def _config_path() -> Path:

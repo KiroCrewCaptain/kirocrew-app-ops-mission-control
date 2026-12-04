@@ -59,12 +59,7 @@ import importlib.metadata
 import logging
 from typing import TYPE_CHECKING, Any
 
-from ._host import (
-    evaluate_admission,
-    load_admission_policy,
-    seed_default_policy,
-)
-from ._host import sel
+from ._host import entry_point_admission, sel
 
 if TYPE_CHECKING:
     from .registry import (
@@ -122,18 +117,19 @@ def _audit(ep_name: str, outcome: str, *, detail: str = "", error: str = "") -> 
 def _admitted(ep: importlib.metadata.EntryPoint) -> tuple[bool, str]:
     """Run the fleet admission policy against one candidate, before loading it.
 
-    Reuses ``platform.admission`` rather than defining a second trust root: a fleet
-    that has banned a package must not be able to have that decision bypassed by
-    installing it as an ops adapter instead of as a platform plugin.
+    The gateway's own plugin admission, asked through ``ctx.entry_point_admission``
+    (App Kit level 26) rather than a second trust root: a fleet that has banned a package
+    must not be able to have that decision bypassed by installing it as an ops adapter
+    instead of as a platform plugin. The gateway reads its policy without seeding it
+    (seeding is its own first-run job) and audits every answer as
+    ``ops-mission-control.entry_point_admission``.
 
-    On an unexpected evaluator failure this returns *not admitted*. That is the one
-    place inside this module that behaves fail-closed, and it should: "the gate
-    broke" must never read as "the gate said yes".
+    A gateway without the seam, a missing or unreadable policy, and an evaluator that
+    raises all answer *not admitted*: "the gate broke" must never read as "the gate said
+    yes".
     """
     try:
-        seed_default_policy()
-        decision = evaluate_admission(ep, load_admission_policy())
-        return bool(decision.allowed), str(decision.reason)
+        return entry_point_admission(ep)
     except Exception as exc:
         logger.warning(
             "ops-mission-control: admission check failed for %r — refusing to load it: %s",
