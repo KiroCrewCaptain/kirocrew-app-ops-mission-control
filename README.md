@@ -273,8 +273,8 @@ to, and what a person loses.
 
 ### What it needs from Kiro Crew
 
-Kiro Crew at App Kit level 27 or later for everything but Slack, and level 47
-for Slack. The app reaches Kiro Crew through two public surfaces only, both in
+Kiro Crew at App Kit level 27 or later for everything but Slack, and for Slack a
+Kiro Crew with the app Slack seam (kirodotdev/KiroCrew#47401). The app reaches Kiro Crew through two public surfaces only, both in
 `backend/_host.py`: the App Kit context its routes hook is handed (the owner
 gate, the audit and scrub seams, the shared embedder, webhook governance under
 its own name, its own cron jobs, plugin admission, the data home, its app token

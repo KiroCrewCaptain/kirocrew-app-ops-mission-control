@@ -144,11 +144,15 @@ class TestTheContextSeams(unittest.IsolatedAsyncioTestCase):
         _host.bind(SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL - 1, cron=cron))
         self.assertIsNone(_host.cron_service())
 
-    def test_slack_needs_its_own_level(self) -> None:
+    def test_slack_is_detected_by_the_member_not_a_level(self) -> None:
         seam = SimpleNamespace(post=lambda *_a, **_k: None)
-        _host.bind(SimpleNamespace(sdk_level=_host.SLACK_SDK_LEVEL, slack=seam))
+        _host.bind(SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL, slack=seam))
         self.assertIs(_host.slack(), seam)
-        _host.bind(SimpleNamespace(sdk_level=_host.SLACK_SDK_LEVEL - 1, slack=seam))
+        _host.bind(SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL))
+        self.assertIsNone(_host.slack())
+        _host.bind(SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL, slack=object()))
+        self.assertIsNone(_host.slack(), "a member with no post is no seam")
+        _host.bind(SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL - 1, slack=seam))
         self.assertIsNone(_host.slack())
 
     def test_sdk_level_reads_only_an_int(self) -> None:

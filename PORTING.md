@@ -117,7 +117,7 @@ dashboard state or Application; `tests/test_host_stand_ins.py` takes each one aw
 | `cron.CronStoreUnreadable`, `state.crons` | `ctx.cron` (`list_jobs_async`, `raise_if_store_unreadable`, `set_enabled_async`, 27), this app's own jobs only, and `backend_sdk.CronStoreUnreadable` (27) |
 | `vector_memory.VectorMemoryStore`, `config.loader.KiroCrewConfig`, `config.memory_sections.memory_writes_off_key`, `memory_provider.resolver`, `embeddings.*` | this app's own index, `<data dir>/ledger_index.json`, embedded with `ctx.embed` (ruling D6, below) |
 | `state.get_slot` | `GET /api/chat/slots` with the app token (`/api/chat` is declared): the gateway lists only the slots this app owns |
-| `state.slack_client`, `state.link_slack` | `ctx.slack` (`permissions.slack`, level 47, ruling D7, below) |
+| `state.slack_client`, `state.link_slack` | `ctx.slack` (`permissions.slack`, kirodotdev/KiroCrew#47401, ruling D7, below) |
 
 ### The three rulings this release builds (kirodotdev/KiroCrew#26967)
 
@@ -130,7 +130,8 @@ dashboard state or Application; `tests/test_host_stand_ins.py` takes each one aw
   in a channel the owner configured in Kiro Crew's own Slack settings, edits only a
   message this app posted, and links a thread only to a slot this app owns. The
   manifest declares `permissions.slack`, shown at install, as the built-in copy now
-  does. Below level 47 Slack is unavailable and Settings says why.
+  does. On a Kiro Crew without the seam Slack is unavailable and Settings says why;
+  the app detects the seam by its presence, never by a level number.
 - **D11 = A, no write path to the autonomy ceiling.** `mode` and `autonomy_rules`
   stay in `<data home>/ops_mission_control_policy.json`, which Kiro Crew keeps a
   READONLY leaf; this app reads it on every decision and never writes it, and
@@ -151,7 +152,7 @@ dashboard state or Application; `tests/test_host_stand_ins.py` takes each one aw
 - **A ledger lesson no longer comes up in an ordinary chat's memory recall** (D6), only
   in this app's investigation briefs. The rows the built-in wrote into Crew's memory
   stay there; this app never touches Crew's memory.
-- **Slack needs the channel in Kiro Crew's own Slack settings, and App Kit level 47**
+- **Slack needs the channel in Kiro Crew's own Slack settings, and a Kiro Crew with the seam**
   (D7). Until the owner adds it there, the board is not posted and Settings names the
   channel to add. A board thread is linked for replies only to a slot this app owns,
   so the thread of an investigation slot an agent created is not linked

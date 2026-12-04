@@ -170,7 +170,7 @@ class TestNoTokenOfItsOwn(_HomeIsolated):
         slack_out.set_settings(enabled=True, channel_id="C0123456789")
         status = slack_out.status(None)
         self.assertFalse(status["ready"])
-        self.assertIn("App Kit level", status["detail"])
+        self.assertIn("Update Kiro Crew", status["detail"])
 
     def test_status_is_ready_for_a_configured_channel(self) -> None:
         slack_out.set_settings(enabled=True, channel_id="C0123456789")
@@ -518,7 +518,7 @@ def _bind_seam(test: unittest.TestCase, seam: Any) -> None:
     previous = getattr(ctx, "slack", None)
     previous_level = getattr(ctx, "sdk_level", 0)
     ctx.slack = seam
-    ctx.sdk_level = max(previous_level, _host.SLACK_SDK_LEVEL)
+    ctx.sdk_level = max(previous_level, _host.REQUIRED_SDK_LEVEL)
 
     def _restore() -> None:
         ctx.slack = previous
