@@ -29,8 +29,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import threading
-import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -78,15 +76,6 @@ DEFAULT_STALE_AFTER_SECS = 2 * 60 * 60
 _CONFIG_MAX_CLAIMS = "max_claims_per_cycle"
 _CONFIG_STALE_AFTER = "stale_after_secs"
 _CONFIG_NEEDS_HUMAN_STALE_AFTER = "needs_human_stale_after_secs"
-
-# Query inference is optional dispatch enrichment, so it gets the same short
-# admission budget as a fresh prompt build rather than the embedder's general
-# 30-second interactive default. The prompt-build context manager is private to
-# that lifecycle, so dispatch carries the same contract locally. A cold model
-# returns None immediately and loads in the background; queued work may wait
-# only inside this deadline, while native inference already running cannot be
-# interrupted and may finish after it.
-_SIMILAR_QUERY_TIMEOUT_SECS = 5.0
 
 #: Total characters of provider evidence rendered into one investigation brief.
 #:
@@ -222,73 +211,28 @@ def _config_int(key: str, default: int) -> int:
 
 
 def _attach_similar_safely(claimed: ClaimedIncident) -> None:
-    """Resolve the shared vector store and attach similar lessons. Never raises.
+    """Load this app's ledger index and attach similar lessons. Never raises.
 
-    The store is resolved HERE rather than threaded through ``run_cycle`` because it is
-    an optional enhancement: an instance with no vector store (model still downloading,
-    or a deliberately minimal install) must dispatch exactly as before. Resolving lazily
-    also keeps ``dispatch`` importable without pulling in SQLite/FAISS.
+    The index is resolved HERE rather than threaded through ``run_cycle`` because it is
+    an optional enhancement: an instance with no embedder (model still downloading, or a
+    deliberately minimal install) must dispatch exactly as before, with keyword recall.
 
-    Runs on a worker thread — the caller wraps it in ``asyncio.to_thread`` — because both
-    the import and the search touch synchronous SQLite.
+    Runs on a worker thread — the caller wraps it in ``asyncio.to_thread`` — because the
+    index read and the query embed are blocking. The query embed is the gateway's shared
+    embedder (``ctx.embed``), whose own deadline bounds a slow model.
     """
-    store_obj = None
     try:
-        from . import _host
+        from . import ledger_index
 
-        KiroCrewConfig = _host.host_name("memory_config", "KiroCrewConfig")
-        VectorMemoryStore = _host.host_name("vector_memory", "VectorMemoryStore")
-        PRIORITY_INTERACTIVE = _host.host_name("embeddings", "PRIORITY_INTERACTIVE")
-        EmbeddingWork = _host.host_name("embeddings", "EmbeddingWork")
-        embedding_work = _host.host_name("embeddings", "embedding_work")
-
-        # Constructed per call, matching the convention in cli_commands/onboarding_import:
-        # there is no shared singleton, and holding one open across cycles would keep a
-        # SQLite handle alive for a feature that may never be used on this install.
-        cfg = KiroCrewConfig.load()
-        store_obj = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
-        # One-shot read: bind the host's shared embedder (``ctx.embed``), but no lazy
-        # factory. With no embed seam, or a model that cannot serve, the store has no
-        # vectors and this closes after the keyword fallback.
-        store_obj.embed_fn = _host.embed_fn()
-        store_obj.init()
-
+        index = ledger_index.open_index()
         query = _similar_query(claimed)
-        query_embedding = None
-        inherited_work = embedding_work.get()
-        deadline = time.monotonic() + _SIMILAR_QUERY_TIMEOUT_SECS
-        if inherited_work is not None:
-            deadline = min(deadline, inherited_work.deadline)
-        work = EmbeddingWork(
-            deadline=deadline,
-            cancelled=(
-                inherited_work.cancelled if inherited_work is not None else threading.Event()
-            ),
-            priority=PRIORITY_INTERACTIVE,
-        )
-        token = embedding_work.set(work)
-        try:
-            if query:
-                query_embedding = store_obj._try_embed(query, PRIORITY_INTERACTIVE)
-        except Exception:  # noqa: BLE001 — keyword recall remains useful without a vector
-            logger.debug(
-                "ops-mission-control: query embedding unavailable; using keyword recall",
-                exc_info=True,
-            )
-        finally:
-            embedding_work.reset(token)
-        attach_similar_lessons(claimed, store_obj, query_embedding=query_embedding)
-    except Exception:  # noqa: BLE001 — no store, or a broken one, is a supported state
+        query_embedding = index.embed_query(query) if query else None
+        attach_similar_lessons(claimed, index, query_embedding=query_embedding)
+    except Exception:  # noqa: BLE001 — no index, or a broken one, is a supported state
         logger.debug(
             "ops-mission-control: semantic recall unavailable; fingerprint matches stand",
             exc_info=True,
         )
-    finally:
-        if store_obj is not None:
-            try:
-                store_obj.close()
-            except Exception:  # noqa: BLE001 — a close fault must not surface here
-                logger.debug("ops-mission-control: vector store close failed")
 
 
 def attach_similar_lessons(
@@ -311,8 +255,8 @@ def attach_similar_lessons(
     Fingerprint matches are excluded from the result, so the brief never lists the same
     entry twice under two different confidence framings.
 
-    ``store`` is injected (never imported here) so dispatch has no hard dependency on the
-    vector store: a caller without one passes ``None`` and this is a no-op.
+    ``store`` is this app's ledger index (``ledger_index.AppLedgerIndex``), injected so a
+    caller without one passes ``None`` and this is a no-op.
     """
     if store is None:
         return claimed
@@ -627,20 +571,18 @@ async def run_cycle(
     *,
     max_claims: int | None = None,
     slack_client: Any | None = None,
-    state: Any | None = None,
+    notify: bool = False,
 ) -> CycleResult:
     """Run one dispatch cycle.
 
     Safe to call concurrently with itself: claims are atomic, so a second caller
     simply finds nothing left to claim.
 
-    ``slack_client`` is the gateway's live Slack client, passed in by the caller
-    (Kiro Crew has no global state accessor). None simply means the pin board is
-    not mirrored this cycle.
+    ``slack_client`` is the board client over ``ctx.slack`` (``slack_out.board_client``),
+    passed in by the caller. None simply means the pin board is not mirrored this cycle.
 
-    ``state`` is the gateway's ``DashboardState``, threaded in for the same reason and
-    used only for the local notification bus (``notify_out``). None means no desktop
-    notification this cycle, which is what every non-gateway caller gets.
+    ``notify`` turns on the desktop notifications (``notify_out``) for this cycle's state
+    changes. Off by default, which is what every caller but the dispatch route gets.
     """
     registry = get_registry()
 
@@ -884,7 +826,8 @@ async def run_cycle(
     # working, it already shows on the board and in Slack, and notifying it would make
     # this channel the heartbeat feed the design refuses. After the claim and the Slack
     # mirror, so a bus fault can cost neither.
-    _notify_cycle_changes(state, health_before, registry.poll_health(), released)
+    if notify:
+        await _notify_cycle_changes(health_before, registry.poll_health(), released)
 
     if claimed or released:
         sel().log_api_access(
@@ -907,8 +850,7 @@ async def run_cycle(
     )
 
 
-def _notify_cycle_changes(
-    state: Any | None,
+async def _notify_cycle_changes(
     health_before: dict[str, dict[str, Any]],
     health_after: dict[str, dict[str, Any]],
     released: list[str],
@@ -930,19 +872,17 @@ def _notify_cycle_changes(
 
     Never raises — the cycle's result must not depend on the notification centre.
     """
-    if state is None:
-        return
     try:
         for source_id, entry in health_after.items():
             if entry.get("ok"):
                 continue
             if health_before.get(source_id, {}).get("ok") is False:
                 continue
-            notify_out.notify_source_unhealthy(
-                state, source_id, str(entry.get("detail") or "the last poll failed")
+            await notify_out.notify_source_unhealthy(
+                source_id, str(entry.get("detail") or "the last poll failed")
             )
         if released:
-            notify_out.notify_incidents_released(state, list(released))
+            await notify_out.notify_incidents_released(list(released))
     except Exception:  # noqa: BLE001 — notifying is not the work
         logger.exception("ops-mission-control: cycle notifications failed")
 

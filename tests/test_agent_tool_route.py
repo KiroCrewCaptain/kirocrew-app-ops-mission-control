@@ -125,6 +125,10 @@ class TestParityWithTheBuiltInTool(unittest.TestCase):
         import kiro_crew
 
         wheel = Path(kiro_crew.__file__).parent / "apps" / "builtins" / "ops_mission_control"
+        if not (wheel / "app.json").is_file():
+            # A Kiro Crew that deleted its copy compares an adopted record with the pin's
+            # frozen copy itself; there is no wheel copy here to hold this tree to.
+            raise unittest.SkipTest("this Kiro Crew ships no wheel copy of the app")
         manifest = json.loads((wheel / "app.json").read_text(encoding="utf-8"))
         (tool,) = manifest["agentTools"]["tools"]
         return tool
@@ -158,9 +162,12 @@ class TestParityWithTheBuiltInTool(unittest.TestCase):
             self.assertEqual(held[0], agent_tool.TOOL_NAME)
             self.assertEqual(agent_tool.CHANNEL_HELD_OPERATIONS, frozenset({(held[1], held[2])}))
             return
-        from kiro_crew.apps.builtins.ops_mission_control.backend.http_routes import (
-            agent_tool as wheel,
-        )
+        try:
+            from kiro_crew.apps.builtins.ops_mission_control.backend.http_routes import (
+                agent_tool as wheel,
+            )
+        except ModuleNotFoundError:
+            raise unittest.SkipTest("this Kiro Crew ships no wheel copy of the app") from None
 
         self.assertEqual(agent_tool.ALLOWED_CALLS, wheel.ALLOWED_CALLS)
         self.assertEqual(agent_tool.QUERY_RE.pattern, wheel.QUERY_RE.pattern)
@@ -403,9 +410,8 @@ class TestTheRoute(unittest.IsolatedAsyncioTestCase):
         from backend import _host
 
         patch, seen = self._recording("_handle_post_ledger")
-        with patch, mock.patch.object(
-            _host, "sanitize_json_values", _host._STAND_INS["validation"]["sanitize_json_values"]
-        ):
+        absent = mock.patch.object(_host, "sdk", lambda name: None)
+        with patch, absent:
             status, payload = await self._post(
                 _call(method="POST", path="/ledger", body_json='{"pattern": "p", "fix": "f"}')
             )

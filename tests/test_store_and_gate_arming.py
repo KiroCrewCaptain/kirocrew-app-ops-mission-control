@@ -10,7 +10,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
@@ -156,14 +155,14 @@ class TestTierArming(_HomeIsolated):
         import json
         from pathlib import Path
 
-        from kiro_crew.apps.builtins.ops_mission_control.backend import rotation
+        from backend import rotation
 
         app_dir = Path(rotation.__file__).resolve().parents[1]
         manifest = json.loads((app_dir / "app.json").read_text(encoding="utf-8"))
         message = next(c["message"] for c in manifest["crons"] if c["name"] == "rotation-check")
-        sop = (
-            app_dir.parents[2] / "builtin_skills/ops-mission-control/sops/rotation-check.md"
-        ).read_text(encoding="utf-8")
+        sop = (app_dir / "skills/ops-mission-control/sops/rotation-check.md").read_text(
+            encoding="utf-8"
+        )
         for text in (message, sop[: sop.index("1. `POST /rotation/arm`")]):
             self.assertNotIn("produce NO output and stop", text)
 
@@ -351,8 +350,19 @@ class _FakeJob:
         self.enabled = enabled
 
 
+def _bind_cron(test, svc):
+    """Make *svc* the bound context's ``ctx.cron``; returns an empty Application stand-in."""
+    from backend import _host
+
+    ctx = _host.context()
+    previous = getattr(ctx, "cron", None)
+    ctx.cron = svc
+    test.addCleanup(setattr, ctx, "cron", previous)
+    return {}
+
+
 class _FakeCronService:
-    """Records every enable_job_async call so a test can assert what was moved."""
+    """``ctx.cron`` as the gateway shapes it; records every ``set_enabled_async`` call."""
 
     def __init__(self, jobs):
         self._jobs = jobs
@@ -364,10 +374,10 @@ class _FakeCronService:
 
     def raise_if_store_unreadable(self):
         # Third member of the duck-type `apply_tiers` requires, alongside
-        # `list_jobs_async` and `enable_job_async`. A readable store is a no-op.
+        # `list_jobs_async` and `set_enabled_async`. A readable store is a no-op.
         return None
 
-    async def enable_job_async(self, job_id, enabled=True):
+    async def set_enabled_async(self, job_id, enabled):
         self.calls.append((job_id, enabled))
         for job in self._jobs:
             if job.id == job_id:
@@ -390,7 +400,7 @@ class _RefusingCronService(_FakeCronService):
     yields NOTHING and so never reaches a write at all.
     """
 
-    async def enable_job_async(self, job_id, enabled=True):
+    async def set_enabled_async(self, job_id, enabled):
         raise CronStoreUnreadable("move the file aside")
 
 
@@ -402,7 +412,7 @@ class _UnreadableCronService(_FakeCronService):
     TypeError, RecursionError)`` arm warns, empties, latches ``_load_failed`` and
     returns -- and ``_synced_snapshot`` only translates ``CronStoreBusy``. So
     ``list_jobs_async`` hands back nothing, no job can diverge from the tier map,
-    and ``enable_job_async`` -- the only member of this duck-type that raises --
+    and ``set_enabled_async`` -- the only member of this duck-type that raises --
     is never called. A guard keyed on a refused WRITE therefore cannot observe
     this state, which is the whole reason the probe exists.
     """
@@ -417,7 +427,7 @@ class _UnreadableCronService(_FakeCronService):
 class TestArmingOnARefusingStore(unittest.IsolatedAsyncioTestCase):
     """`POST /rotation/arm` must report a refused store, never raise into aiohttp.
 
-    `enable_job_async` refuses BEFORE mutating once the store cannot be read.
+    `set_enabled_async` refuses BEFORE mutating once the store cannot be read.
     Untranslated that escapes `_handle_rotation_arm` and becomes a 500, which is
     the one outcome this app forbids everywhere else -- a failure shown as a
     crash rather than as a failure. It reports `ok: False` rather than skipping
@@ -429,10 +439,7 @@ class TestArmingOnARefusingStore(unittest.IsolatedAsyncioTestCase):
         names = [name for names in rotation.TIER_CRONS.values() for name in names]
         svc = _RefusingCronService([_FakeJob(name, False) for name in names])
 
-        class _App(dict):
-            pass
-
-        app = _App(state=SimpleNamespace(crons=svc))
+        app = _bind_cron(self, svc)
 
         class _Req:
             def __init__(self, application):
@@ -469,10 +476,7 @@ class TestArmingWithNothingToWatch(unittest.IsolatedAsyncioTestCase):
         jobs = [_FakeJob(name, True) for name in names]
         svc = _FakeCronService(jobs)
 
-        class _App(dict):
-            pass
-
-        app = _App(state=SimpleNamespace(crons=svc))
+        app = _bind_cron(self, svc)
 
         class _Req:
             def __init__(self, application):
@@ -502,9 +506,7 @@ class TestArmingWithNothingToWatch(unittest.IsolatedAsyncioTestCase):
 
 class TestMayBeWatching(unittest.TestCase):
     def test_a_raising_readiness_check_counts_as_maybe_watching(self):
-        from kiro_crew.apps.builtins.ops_mission_control.backend.registry import (
-            OpsProviderRegistry,
-        )
+        from backend.registry import OpsProviderRegistry
 
         class _Src:
             id = "flaky"
@@ -533,10 +535,8 @@ class TestMayBeWatching(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from kiro_crew.apps.builtins.ops_mission_control.backend import providers, secrets
-        from kiro_crew.apps.builtins.ops_mission_control.backend.registry import (
-            OpsProviderRegistry,
-        )
+        from backend import providers, secrets
+        from backend.registry import OpsProviderRegistry
 
         class _Off:
             id = "off"
@@ -575,7 +575,7 @@ class TestArmingOnAnAlreadyUnreadableStore(unittest.IsolatedAsyncioTestCase):
     degraded the store to an EMPTY job list without raising, so:
 
       * no job can diverge from the tier map,
-      * `enable_job_async` -- the only raiser on this path -- is never called,
+      * `set_enabled_async` -- the only raiser on this path -- is never called,
       * and the arm would otherwise return 200 `{"ok": True, "changed": []}`.
 
     That 200 is the quiet-versus-broken conflation this app forbids: a gated
@@ -593,10 +593,7 @@ class TestArmingOnAnAlreadyUnreadableStore(unittest.IsolatedAsyncioTestCase):
             "why a write-keyed guard cannot see it",
         )
 
-        class _App(dict):
-            pass
-
-        app = _App(state=SimpleNamespace(crons=svc))
+        app = _bind_cron(self, svc)
 
         class _Req:
             def __init__(self, application):
@@ -699,10 +696,8 @@ class TestServerSideArming(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(by_name["ops-mission-control/reconcile"])
 
     async def test_on_shift_with_no_signal_source_keeps_the_gated_tier_paused(self):
-        from kiro_crew.apps.builtins.ops_mission_control.backend import rotation
-        from kiro_crew.apps.builtins.ops_mission_control.backend.providers.base import (
-            ShiftStatus,
-        )
+        from backend import rotation
+        from backend.providers.base import ShiftStatus
 
         jobs = self._all_jobs(enabled=True)
         svc = _FakeCronService(jobs)

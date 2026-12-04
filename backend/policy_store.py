@@ -11,11 +11,15 @@ file is writable by any auto-approved agent shell. So a prompt-injected agent co
 ``mode=act`` plus a matching rule and unlock a write against the user's production incident
 tooling the operator never granted. Found in review.
 
-This mirrors ``secrets.py`` exactly: one owner-only JSON file under ``config_dir()``, named
-``ops_mission_control_policy.json``, which ``security._CREW_SECRET_LEAVES`` places on the
-read+write keystone floor — the agent can neither read nor overwrite it. The authenticated
-dashboard PUT handler is the sole writer and opens the path directly (via ``set_mode`` /
-``set_rules`` here), bypassing the agent gate, so Settings still works.
+**Where each half lives.** The ceiling itself, ``mode`` and ``autonomy_rules``, stays in
+``ops_mission_control_policy.json`` at the data-home root, where the built-in kept it, which
+Kiro Crew's own tables keep a READONLY leaf: the agent may read it and never write it. This
+app reads it and never writes it (ruling D11 on kirodotdev/KiroCrew#26967): only the owner
+changes the ceiling, outside the app, and a settings write naming it is refused. Every other
+operator-only value (below) lives in ``<data dir>/secrets/operator.json``, inside the
+directory ``app.json`` declares in ``credentialMasks``, so every agent sandbox hides it and the
+agent's file tools refuse it; the authenticated dashboard PUT is its sole writer. A value
+that store does not hold yet is read from the ceiling file, where the built-in wrote it.
 
 Provider config that the agent legitimately reads (regions, prefixes, channel ids) stays in
 ``config.json``. Only the ceiling moves.
@@ -25,13 +29,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any
 
-from ._host import platform_compat
 from .models import CorruptDocumentError
-from ._host import config_dir, publish_through_auth_store_staging
+from ._host import app_data_dir, atomic_write, data_home, ensure_directory, locked
 
 logger = logging.getLogger(__name__)
 
@@ -131,172 +133,154 @@ OPERATOR_ONLY_KEYS: tuple[str, ...] = (
 
 
 def policy_path() -> Path:
-    """Absolute path to the keystone policy file (honors ``KIROCREW_HOME``)."""
-    return config_dir() / POLICY_FILENAME
+    """The autonomy ceiling at the data-home root, where the built-in kept it.
 
-
-def _read() -> dict[str, Any]:
-    """The stored ceiling, or ``{}`` when there is nothing readable.
-
-    A DISPLAY/GATE read: it must degrade to the caller's DEFAULT rather than
-    raise. Every caller left on this path has a RESTRICTIVE default -- an
-    unreadable ceiling reads as ``observe`` with no act-rules, the destination
-    and identity keys read as unset -- so degrading is the safe direction. The
-    one key whose default is permissive (``PRIMARY_KEY``, see
-    ``rotation.is_primary``) does NOT read through here: authority decisions
-    go through :func:`read_authority`, which refuses what this read degrades.
-    Found in review (GPT 5.6), two rounds: swallowing more here widened the
-    fail-open door, and scoping it out as pre-existing was rightly rejected --
-    a corrupt file granting prune authority is the corruption-enables-
-    destruction failure this change exists to remove.
-
-    An absent file is silent -- no ceiling has been stored yet, not a fault.
-    A degraded read is logged: the state is restrictive but it is also
-    silent, and nothing else would tell an operator their configuration has
-    stopped applying.
+    ``ops_mission_control_policy.json`` is a READONLY leaf of Kiro Crew's own tables:
+    every agent sandbox may read it and none may write it. This app reads it and never
+    writes it (ruling D11 on kirodotdev/KiroCrew#26967: the app gets no write path to the
+    autonomy ceiling, so only the owner changes it, outside the app).
     """
+    return data_home() / POLICY_FILENAME
+
+
+#: Where the other operator-only values live: the masked ``secrets/`` directory of this
+#: app's data (``credentialMasks``), hidden from every agent sandbox and refused by the
+#: agent's file tools, so an agent can neither read nor write them. The built-in kept
+#: them in the ceiling file; a value this store does not hold is still read from there.
+OPERATOR_STORE_DIRNAME = "secrets"
+OPERATOR_STORE_FILENAME = "operator.json"
+
+#: The keys that ARE the autonomy ceiling: read from :func:`policy_path` only, never
+#: written by this app.
+CEILING_KEYS: tuple[str, ...] = (_MODE_KEY, _RULES_KEY)
+
+
+class CeilingReadOnly(PermissionError):
+    """A write of the autonomy ceiling: this app never writes it (ruling D11)."""
+
+
+def operator_store_path() -> Path:
+    """The operator-only values this app writes (every key but the ceiling)."""
+    return app_data_dir() / OPERATOR_STORE_DIRNAME / OPERATOR_STORE_FILENAME
+
+
+def _read_lenient(path: Path, what: str) -> dict[str, Any]:
+    """*path* as a JSON object, or ``{}``; a fault is logged, never raised."""
     try:
-        raw = json.loads(policy_path().read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         logger.warning(
-            "ops-mission-control: keystone policy file unreadable; every key will "
-            "read as its restrictive default",
+            "ops-mission-control: %s unreadable; its keys read as their restrictive "
+            "defaults",
+            what,
             exc_info=True,
         )
         return {}
     if not isinstance(raw, dict):
-        # The same degradation reached without a parse failure -- same silence
-        # problem, same log line.
         logger.warning(
-            "ops-mission-control: keystone policy file root is not an object; "
-            "every key will read as its restrictive default"
+            "ops-mission-control: %s root is not an object; its keys read as their "
+            "restrictive defaults",
+            what,
         )
         return {}
     return raw
 
 
-def _read_for_update() -> dict[str, Any]:
-    """The ceiling a read-modify-write is allowed to publish over.
+def _read_strict(path: Path, what: str) -> dict[str, Any]:
+    """*path* as a JSON object, ``{}`` only when absent; corruption raises.
 
-    ``_PolicyLock`` documents that every writer here is a read-modify-write and
-    that ``atomic_write`` REPLACES the whole file. So an empty base is not
-    "nothing to carry forward" -- it is "discard every other operator-only key",
-    and this file holds ALL of them: the autonomy ceiling, the outbound ledger
-    remote and Slack channel, the rotation identity, the primary-instance flag.
-    Only a MISSING file makes that base true.
-
-    Losing them is not a preference reset. Each key is fenced onto the keystone
-    floor precisely because the agent must not be able to set it, and every one
-    reverts to a value the agent CAN influence: ``mode`` and ``autonomy_rules``
-    fall back to a default the route re-derives, and the destination and identity
-    keys fall back to absent, which is how the off-shift refusal and the
-    ``not_primary`` gate get their inputs. Silently dropping the operator's
-    ceiling on one transient EACCES is the failure this file exists to prevent,
-    arriving by accident instead of by attack. The error propagates and the
-    write is abandoned instead.
-
-    Corruption propagates too, on the same reasoning as the sibling stores:
-    "cannot merge into" is not "safe to destroy", and for THIS file silent
-    replacement re-opens the exact bypass the keystone floor exists to prevent
-    -- a truncated document
-    rewritten from empty reverts every fenced key to a value the constrained
-    party can influence. Every corruption door raises the one named type,
-    :class:`CorruptDocumentError`: a parse failure, a byte stream that is not
-    UTF-8 (a ``ValueError`` but NOT a ``JSONDecodeError``, so unwrapped it
-    would slip past every corruption clause at the callers), and valid JSON
-    whose root is not an object (which parses without raising, so coercing it
-    to ``{}`` would destroy a document nobody could read). No per-entry check
-    beyond the root: values here are arbitrary JSON passed through verbatim,
-    so a parsed document survives a read-write cycle by construction.
+    Every corruption door raises the one named type, :class:`CorruptDocumentError`: a
+    parse failure, a byte stream that is not UTF-8 (a ``ValueError`` but NOT a
+    ``JSONDecodeError``, so unwrapped it would slip past every corruption clause at the
+    callers), and valid JSON whose root is not an object. An ``OSError`` propagates.
     """
     try:
-        raw = json.loads(policy_path().read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except json.JSONDecodeError as exc:
         raise CorruptDocumentError(exc.msg, exc.doc, exc.pos) from exc
     except UnicodeDecodeError as exc:
         raise CorruptDocumentError(
-            f"policy file is not valid UTF-8: {exc.reason}",
+            f"{what} is not valid UTF-8: {exc.reason}",
             exc.object.decode("utf-8", "replace")[:120],
             0,
         ) from exc
     if not isinstance(raw, dict):
-        raise CorruptDocumentError("policy file root is not a JSON object", str(raw)[:120], 0)
+        raise CorruptDocumentError(f"{what} root is not a JSON object", str(raw)[:120], 0)
     return raw
 
 
-#: Lock filename beside the policy file. Not the policy file itself: locking the file being
-#: atomically REPLACED is useless, because `atomic_write` renames a new inode over it and the
-#: lock travels with the old one.
-_LOCK_FILENAME = ".policy.lock"
+def _read() -> dict[str, Any]:
+    """Every operator-only value, or ``{}`` when there is nothing readable.
+
+    A DISPLAY/GATE read: it must degrade to the caller's DEFAULT rather than raise.
+    Every caller left on this path has a RESTRICTIVE default -- an unreadable ceiling
+    reads as ``observe`` with no act-rules, the destination and identity keys read as
+    unset -- so degrading is the safe direction. The one key whose default is permissive
+    (``PRIMARY_KEY``, see ``rotation.is_primary``) does NOT read through here: authority
+    decisions go through :func:`read_authority`, which refuses what this read degrades.
+
+    The ceiling keys come from :func:`policy_path` only. Every other key comes from this
+    app's store when it holds it, else from the ceiling file, where the built-in wrote
+    it. An absent file is silent; a degraded read is logged.
+    """
+    merged = dict(_read_lenient(policy_path(), "keystone policy file"))
+    store = _read_lenient(operator_store_path(), "operator store")
+    merged.update({k: v for k, v in store.items() if k not in CEILING_KEYS})
+    return merged
+
+
+def _read_for_update() -> dict[str, Any]:
+    """The operator store a read-modify-write is allowed to publish over.
+
+    Every writer here is a read-modify-write and ``atomic_write`` REPLACES the whole file,
+    so an empty base is not "nothing to carry forward" -- it is "discard every other
+    operator-only key". Only a MISSING file makes that base true: an ``OSError`` or a
+    corrupt document propagates and the write is abandoned, because each key here is
+    fenced precisely so that it never reverts to a value the agent can influence.
+    """
+    return _read_strict(operator_store_path(), "operator store")
+
+
+_LOCK_FILENAME = ".operator.lock"
 
 
 class _PolicyLock:
-    """Exclusive lock around a read-modify-write of the keystone policy file.
+    """Exclusive lock around a read-modify-write of the operator store.
 
-    Every writer here is a read-modify-write (`_read`, mutate one key, `_write`), and
-    `atomic_write` REPLACES the whole file — so two concurrent settings PUTs each write their
-    own key onto a stale snapshot and the later one silently restores the other's old value.
-    On this file that is a security defect, not a lost-update annoyance: an operator disabling
-    `act` concurrently with any other settings change could have `act` restored by the second
-    write, with both requests returning 200. Found in review.
-
-    Third instance of one class in this app — `store._IndexLock` and `ledger._LedgerLock` came
-    first, and the keystone was the one file left without a lock, which is the one where it
-    matters most. Mirrors both: same `platform_compat.file_lock` routing so it works on Windows
-    where `fcntl` does not exist, same lock-beside-the-file placement.
+    Every writer here is a read-modify-write (`_read_for_update`, mutate one key,
+    `_write`), and `atomic_write` REPLACES the whole file — so two concurrent settings PUTs
+    each write their own key onto a stale snapshot and the later one silently restores the
+    other's old value. On this file that is a security defect, not a lost-update
+    annoyance. Same lock as `store._IndexLock` and `ledger._LedgerLock`, beside the file.
     """
 
     def __init__(self) -> None:
-        self._fd: int | None = None
+        self._held: Any = None
 
     def __enter__(self) -> _PolicyLock:
-        lock_file = config_dir() / _LOCK_FILENAME
-        self._fd = platform_compat.open_create_or_existing(str(lock_file), os.O_RDWR, 0o600)
-        try:
-            platform_compat.acquire_lock(self._fd, exclusive=True)
-        except OSError:
-            os.close(self._fd)
-            self._fd = None
-            raise
+        lock_file = operator_store_path().with_name(_LOCK_FILENAME)
+        ensure_directory(lock_file.parent)
+        held = locked(lock_file)
+        held.__enter__()
+        self._held = held
         return self
 
     def __exit__(self, *exc: object) -> None:
-        if self._fd is not None:
-            try:
-                platform_compat.release_lock(self._fd)
-            finally:
-                os.close(self._fd)
-                self._fd = None
+        held, self._held = self._held, None
+        if held is not None:
+            held.__exit__(None, None, None)
 
 
 def _write(data: dict[str, Any]) -> None:
+    """Publish *data* as the operator store, owner-only, staged inside the masked dir."""
     payload = json.dumps(data, indent=2, sort_keys=True)
-    # Fail-loud lockdown BEFORE any content lands, same as the secret store:
-    # ``restrict_to_owner=True`` applies the owner-only DACL to the temp file
-    # before the payload reaches it (a post-rename lockdown leaves the ceiling
-    # readable under the inherited DACL on Windows for the write window) and
-    # implies the owner-only POSIX mode. The default
-    # ``restrict_on_error="raise"`` refuses to publish a ceiling it cannot
-    # protect.
-    #
-    # No cleanup on failure: every failure inside the publish happens
-    # BEFORE the final path is touched, so an unprotectable file never exists
-    # at ``policy_path()`` at all. An unlink on lockdown failure would only
-    # serve a NEW file already PUBLISHED at a wide DACL; that state is
-    # unreachable, and an unlink would instead
-    # delete the PREVIOUS, healthy governance ceiling on one transient lockdown
-    # failure — silently resetting the operator's autonomy policy.
-    #
-    # Staged in the masked auth-store staging directory, not beside the
-    # ceiling: this file is a hidden leaf masked by its exact name, so a
-    # sibling temp sits at a name no sandbox mask covers. A same-uid agent
-    # could link(2) it during the write and, because the rename publishes that
-    # same inode, keep a WRITABLE second name for the live ceiling.
-    publish_through_auth_store_staging(policy_path(), payload)
+    path = operator_store_path()
+    ensure_directory(path.parent)
+    atomic_write(path, payload, restrict_to_owner=True)
 
 
 def read_mode(default: str) -> str:
@@ -312,48 +296,27 @@ def read_rules_raw() -> list[Any]:
 
 
 def set_ceiling(*, mode: str | None = None, rules: list[Any] | None = None) -> None:
-    """Persist the mode and/or the act-rules under ONE lock acquisition.
+    """Always refused: this app never writes the autonomy ceiling (ruling D11).
 
-    The two values are ONE authorization decision — the gate computes
-    ``effective = min(app_mode, rule_mode)`` — so a caller supplying both must commit both
-    together. Writing them through two separately-locked calls made a concurrent pair of
-    settings PUTs interleavable: request A's ``act`` could land between request B's read and
-    write and be paired with B's broader rules, authorizing a provider write neither operator
-    asked for. Each call was individually atomic, which is exactly the kind of gap that reads
-    as safe. Found in review (GPT 5.6).
-
-    The route already applies the two-phase validate-all-then-write-all discipline; this closes
-    the remaining window BETWEEN the two writes, which no amount of ordering inside one request
-    could fix because the interleaving comes from another request.
-
-    ``None`` means "leave unchanged", so this is also the single-field writer.
-
-    Raises ``OSError`` when the existing ceiling could not be read; see
-    :func:`_read_for_update` for why that is not collapsed to an empty document
-    here.
+    The mode and the act-rules stay in :func:`policy_path`, which only the owner changes,
+    outside the app. Raises :class:`CeilingReadOnly`; the settings route answers it with
+    a coded refusal and writes nothing else of the same request.
     """
     if mode is None and rules is None:  # pragma: no cover — programming error, not input
         raise ValueError("set_ceiling requires at least one of mode/rules")
-    with _PolicyLock():
-        data = _read_for_update()
-        if mode is not None:
-            data[_MODE_KEY] = mode
-        if rules is not None:
-            data[_RULES_KEY] = rules
-        _write(data)
+    raise CeilingReadOnly(
+        "the autonomy ceiling (mode and act-rules) is read-only in Ops Mission Control: "
+        f"the owner sets it in {POLICY_FILENAME} in the Kiro Crew data home"
+    )
 
 
 def set_mode(mode: str) -> None:
-    """Persist the app mode. Dashboard-PUT only — see the module docstring.
-
-    Thin wrapper over ``set_ceiling``: a caller writing BOTH halves of the ceiling must use
-    ``set_ceiling`` directly so they commit atomically.
-    """
+    """Always refused; see :func:`set_ceiling`."""
     set_ceiling(mode=mode)
 
 
 def set_rules(rules: list[Any]) -> None:
-    """Persist the act-rules. Dashboard-PUT only. See ``set_mode`` on writing both."""
+    """Always refused; see :func:`set_ceiling`."""
     set_ceiling(rules=rules)
 
 
@@ -363,7 +326,7 @@ def get(key: str, default: Any = None) -> Any:
     The generic accessor for the destination keys. ``mode``/``autonomy_rules`` keep their own
     typed readers because they have validation the caller must not skip.
 
-    Reads ONLY the keystone file, never ``config.json``. There is deliberately no migration
+    Reads ONLY the fenced files, never ``config.json``. There is deliberately no migration
     from the agent-writable config: promoting a value found there onto the fenced floor would
     let the constrained party set its own ceiling — an agent shell writes ``config.json``,
     the next read lifts it to the keystone, and ``act`` is authoritative. See the module
@@ -381,35 +344,34 @@ def read_authority(key: str, default: Any = None) -> Any:
     :func:`get` degrades an unreadable or corrupt file to the caller's default, which is
     safe exactly when the default is the restrictive answer -- true for every key here
     except one. ``PRIMARY_KEY`` defaults to TRUE (``rotation.is_primary``), so the lenient
-    read turns a truncated policy file into GRANTED ledger-prune authority: the corrupt
-    file becomes the key that unlocks destroying shared knowledge, which is the exact
-    corruption-enables-destruction failure this strict reader exists to remove.
+    read turns a truncated file into GRANTED ledger-prune authority.
 
-    Reuses :func:`_read_for_update`'s read, deliberately: one strict reader, one set of
-    corruption doors (parse failure, non-UTF-8, non-object root), no second copy to
-    drift. Only a MISSING file reads as the default -- a fresh install is genuinely the
-    default state, while an unreadable or corrupt file is an UNKNOWN state, and an
-    authority check that cannot read its input must refuse rather than guess. Callers
-    whose failure posture is "deny" catch the raise and answer False.
-
-    Not folded into :func:`get` wholesale because the restrictive-default keys WANT the
-    lenient read: failing ``read_mode`` on a transient EACCES would wedge every
-    authorization gate on a condition that clears by itself, to protect keys whose
-    degraded answer is already the safe one.
+    Both files are read strictly: this app's store first, then the ceiling file the
+    built-in wrote the key to. Only a MISSING file reads as absent -- an unreadable or
+    corrupt one is an UNKNOWN state, and an authority check that cannot read its input
+    must refuse rather than guess. Callers whose failure posture is "deny" catch the
+    raise and answer False.
     """
     if key not in OPERATOR_ONLY_KEYS:  # pragma: no cover — programming error, not input
         raise KeyError(f"{key!r} is not an operator-only key; use config.json for it")
-    return _read_for_update().get(key, default)
+    if key not in CEILING_KEYS:
+        store = _read_strict(operator_store_path(), "operator store")
+        if key in store:
+            return store[key]
+    return _read_strict(policy_path(), "policy file").get(key, default)
 
 
 def put(key: str, value: Any) -> None:
-    """Write one operator-only value. Dashboard-PUT only — see the module docstring.
+    """Write one operator-only value that is not the ceiling. Dashboard-PUT only.
 
-    Raises ``OSError`` when the existing ceiling could not be read, for the reason
-    :func:`_read_for_update` gives.
+    Raises :class:`CeilingReadOnly` for a ceiling key, and ``OSError`` or
+    :class:`CorruptDocumentError` when the existing store could not be read, for the
+    reason :func:`_read_for_update` gives.
     """
     if key not in OPERATOR_ONLY_KEYS:  # pragma: no cover — programming error, not input
         raise KeyError(f"{key!r} is not an operator-only key; use config.json for it")
+    if key in CEILING_KEYS:
+        raise CeilingReadOnly(f"{key!r} is part of the autonomy ceiling, which this app never writes")
     with _PolicyLock():
         data = _read_for_update()
         data[key] = value

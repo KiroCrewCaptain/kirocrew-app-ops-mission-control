@@ -32,11 +32,11 @@ from ._shared import (
     _store_read_refusal,
     logger,
 )
-from ..models import MODE_ORDER
 from ..providers import (
     incidentio,
     set_top_level,
 )
+from .. import _host
 from .._host import CronStoreUnreadable
 from .._host import require_owner as require_owner_dashboard_request
 
@@ -264,11 +264,11 @@ async def _settings_write_or_refuse(
 
 
 async def _handle_put_settings(request: web.Request, *, _audit: AuditWriter) -> web.StreamResponse:
-    """Update app-level settings: autonomy mode, primary flag, cycle tuning.
+    """Update app-level settings: the primary flag, destinations, identities, cycle tuning.
 
-    ``mode`` is the autonomy ceiling, so an unrecognized value is refused rather
-    than silently falling back — a typo must not quietly change what the agent is
-    allowed to do.
+    ``mode`` and ``autonomy_rules`` are the autonomy ceiling, which this app never writes:
+    a request naming either is refused with ``403 autonomy_ceiling_read_only`` and changes
+    nothing (``policy_store.set_ceiling``).
 
     EVERY FIELD IS VALIDATED BEFORE ANY FIELD IS WRITTEN. The handler is two phases with
     nothing interleaved: phase 1 parses and validates into locals and can only ``return 400``;
@@ -302,33 +302,25 @@ async def _handle_put_settings(request: web.Request, *, _audit: AuditWriter) -> 
 
     # ---- PHASE 1: validate everything. Only `return 400` below this line, never a write. ----
 
-    mode: str | None = None
-    if "mode" in body:
-        mode = str(body["mode"]).strip()
-        if mode not in MODE_ORDER:
-            return web.json_response(
-                {"error": f"mode must be one of {sorted(MODE_ORDER)}", "code": "invalid_mode"},
-                status=400,
-            )
-
-    rules: list[dict[str, Any]] | None = None
-    if "autonomy_rules" in body:
-        # A rule that fails validation is REFUSED, not stored-and-ignored: `load_rules` drops
-        # unparseable entries, so writing them would show the operator a saved grant that
-        # silently never matches.
-        ok, code, rules = await asyncio.to_thread(rotation.validate_rules, body["autonomy_rules"])
-        if not ok:
-            return web.json_response(
-                {
-                    "error": (
-                        "an autonomy rule was rejected: a rule must name a source plus at "
-                        "least one of resource_glob or label_match, and an act-rule may not "
-                        "be a blanket grant"
-                    ),
-                    "code": code,
-                },
-                status=400,
-            )
+    # The autonomy ceiling is read-only here (ruling D11 on kirodotdev/KiroCrew#26967): the
+    # owner sets `mode` and `autonomy_rules` in the ceiling file, outside the app. Refused
+    # first, before anything else is read, so a request naming either changes nothing.
+    ceiling_keys = sorted(k for k in policy_store.CEILING_KEYS if k in body)
+    if ceiling_keys:
+        _audit("settings_put", " ".join(ceiling_keys), "denied", error="autonomy_ceiling_read_only")
+        return web.json_response(
+            {
+                "error": (
+                    "The autonomy ceiling (mode and act-rules) cannot be changed from Ops "
+                    "Mission Control. Only the Kiro Crew owner changes it, in "
+                    f"{policy_store.POLICY_FILENAME} in the Kiro Crew data home; no agent "
+                    "can write that file."
+                ),
+                "code": "autonomy_ceiling_read_only",
+                "fields": ceiling_keys,
+            },
+            status=403,
+        )
 
     # The rotation identity and the strict-gating flag are the OTHER two inputs to the same
     # authorization decision as `mode`/`autonomy_rules`, and they live on the same fenced floor.
@@ -530,9 +522,7 @@ async def _handle_put_settings(request: web.Request, *, _audit: AuditWriter) -> 
         numerics[numeric_key] = numeric_value
 
     recognized = (
-        mode is not None
-        or rules is not None
-        or login is not None
+        login is not None
         or strict is not None
         or primary is not None
         or slack_enabled is not None
@@ -654,28 +644,6 @@ async def _handle_put_settings(request: web.Request, *, _audit: AuditWriter) -> 
         if refused is not None:
             return refused
         applied["primary_instance"] = primary
-    # ONE call for both halves, so they commit under ONE lock acquisition. `mode` and
-    # `autonomy_rules` are a single authorization decision (`effective = min(app_mode,
-    # rule_mode)`), and two separately-locked writes let a CONCURRENT settings PUT interleave
-    # between them — request A's `act` landing with request B's broader rules, authorizing a
-    # write neither operator asked for. The two-phase validate-then-write discipline above
-    # cannot close that window, because the interleaving comes from another request rather
-    # than from ordering inside this one.
-    if mode is not None or rules is not None:
-        refused = await _settings_write_or_refuse(
-            policy_store.set_ceiling,
-            code="policy_store_unwritable",
-            applied=applied,
-            _audit=_audit,
-            mode=mode,
-            rules=rules,
-        )
-        if refused is not None:
-            return refused
-        if mode is not None:
-            applied["mode"] = mode
-        if rules is not None:
-            applied["autonomy_rules"] = rules
     if login is not None:
         from ..providers import schedule_file
 
@@ -855,8 +823,9 @@ async def _handle_rotation_arm(
     ``rotation.apply_tiers`` computes the tier map and refuses to pause an always-tier job
     unconditionally. See that function for why prose in the SOP was not sufficient.
     """
-    state = request.app.get("state")
-    cron_service = getattr(state, "crons", None)
+    # This app's own jobs through `ctx.cron` (the manifest declares `cron`), never the
+    # gateway's whole cron service.
+    cron_service = _host.cron_service()
     if cron_service is None:
         return web.json_response(
             {

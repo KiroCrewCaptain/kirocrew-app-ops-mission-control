@@ -47,18 +47,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from . import ledger, policy_store
 from .providers import read_config
-from ._host import (
-    SandboxUnavailableError,
-    create_subprocess_limited,
-    sandboxed_spawn_argv,
-    sandboxed_spawn_argv_async,
-)
-from ._host import sel
+from ._host import SandboxUnavailableError, run_sandboxed_async, sel
 
 logger = logging.getLogger(__name__)
 
@@ -373,23 +368,15 @@ def _repo_root() -> Path:
 async def _git(*args: str) -> tuple[int, str, str]:
     """Run one git command in the ledger directory, sandboxed.
 
-    Routed through ``sandboxed_spawn_argv`` for OS filesystem isolation, because the
-    remote URL and branch come from config an agent can influence and git reads its own
-    config files on the way. This is the chokepoint ``test/test_spawn_audit.py`` requires.
+    Routed through the gateway's sandboxed child (``backend_sdk.run_sandboxed_async``, the
+    ``standard`` tier) for OS filesystem isolation, because the remote URL and branch come
+    from config an agent can influence and git reads its own config files on the way. The
+    gateway prepares the spawn off the loop, starts it under its resource limits with its
+    scrubbed environment, and past the timeout kills and reaps the child's whole tree.
     Never raises on a non-zero exit — the caller decides what that means. The one
     exception: a TRANSIENT sandbox refusal (cold backend-probe cache) still raises
     ``SandboxUnavailableError`` rather than becoming an rc, so ``sync_safely``'s bounded
     retry can fire on it; every other refusal becomes rc=126.
-
-    Resource limits come from ``create_subprocess_limited``, NOT from
-    ``preexec_fn=resource_limit_preexec()``. This is an ASYNC spawn, and a ``preexec_fn``
-    there forces a plain ``fork()`` of the multi-GB, ~118-thread gateway and runs Python in
-    the child before ``exec``: a lock another thread held at fork time can never be released
-    in the child, ``Popen._execute_child`` then blocks the event loop in an unbounded
-    ``os.read`` with no await point for a timeout to reach, and the orphan keeps a duplicate
-    of every inherited fd — the dashboard's listening socket included. The shim applies the
-    same limits after ``exec`` instead. Caught by ``test/test_spawn_preexec_guard.py``,
-    a core gate every spawn in this app must pass.
     """
     # Identity on the ARGV, not in the repo's config: `-c` beats config, so it holds
     # even against a repo-local `user.email` an agent could have written, and it needs
@@ -397,51 +384,42 @@ async def _git(*args: str) -> tuple[int, str, str]:
     # ignore it, and scoping it to `commit` would miss the next verb that makes one.
     global _sandbox_refusal
     try:
-        argv, env, cleanup = await sandboxed_spawn_argv_async(
-            [_GIT_BINARY, *_COMMIT_IDENTITY, *args], _prepare=sandboxed_spawn_argv
+        done = await run_sandboxed_async(
+            [_GIT_BINARY, *_COMMIT_IDENTITY, *args],
+            cwd=str(_repo_root()),
+            timeout=GIT_TIMEOUT_SECS,
         )
     except SandboxUnavailableError as exc:
         # The sandbox fail-closed, so git never ran. A non-transient refusal is turned
-        # into a non-zero rc rather than left to propagate, because the prep call sits
-        # OUTSIDE the try below: an exception here escaped every caller's rc handling
-        # and reached `sync_safely`, which logs it and returns the bare string
-        # "pull errored" — an operator on Windows got no reason at all. rc=126 joins
-        # the family already in use here (124 timeout, 127 no binary).
+        # into a non-zero rc rather than left to propagate, so every caller's rc handling
+        # reports it and an operator on Windows gets the reason. rc=126 joins the family
+        # already in use here (124 timeout, 127 no binary).
         # A TRANSIENT refusal is re-raised instead: `sync_safely`'s except-Exception
         # clause retries once on it, and that retry must not be suppressed by turning
         # it into an rc here — the retry exists because the cache-warm fault clears in
         # milliseconds and rc=126 would fail the whole sync for something that was never
         # a real refusal.
-        if exc.kind == "transient":
+        if getattr(exc, "kind", "") == "transient":
             raise
         _sandbox_refusal = _SANDBOX_REFUSAL_DETAIL
         logger.warning("ops-mission-control: ledger sync git spawn refused by sandbox: %s", exc)
         return 126, "", _SANDBOX_REFUSAL_DETAIL
+    except subprocess.TimeoutExpired:
+        _sandbox_refusal = ""
+        return 124, "", f"git {args[0]} timed out after {GIT_TIMEOUT_SECS}s"
+    except OSError as exc:
+        _sandbox_refusal = ""
+        return 127, "", f"could not run git: {exc}"
     # A host that has been fixed (backend installed, or the opt-in set) must stop showing
     # the refusal in Settings.
     _sandbox_refusal = ""
-    try:
-        proc = await create_subprocess_limited(
-            *argv,
-            cwd=str(_repo_root()),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-        )
-        try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=GIT_TIMEOUT_SECS)
-        except asyncio.TimeoutError:
-            proc.kill()
-            return 124, "", f"git {args[0]} timed out after {GIT_TIMEOUT_SECS}s"
-        return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
-    except OSError as exc:
-        return 127, "", f"could not run git: {exc}"
-    finally:
-        # The third value is a temp-profile PATH, not a callable — same handling as
-        # the github_issues adapter. Assuming it was a cleanup function is what mypy
-        # caught ("str" not callable).
-        if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
+    out = done.stdout or b""
+    err = done.stderr or b""
+    return (
+        done.returncode or 0,
+        out.decode("utf-8", "replace"),
+        err.decode("utf-8", "replace"),
+    )
 
 
 async def _align_branch() -> str:
@@ -637,7 +615,7 @@ def _credential_bearing_lines() -> list[int]:
     would turn a missing file into an unexplained sync failure.
     """
     from .secrets import redact_tokens
-    from ._host import iter_credential_matches
+    from ._host import iter_credential_matches  # the gateway's scan, by reference
 
     try:
         text = ledger.ledger_path().read_text(encoding="utf-8")

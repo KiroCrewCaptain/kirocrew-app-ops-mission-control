@@ -5,15 +5,13 @@ Their ops channel WAS the dashboard: one message per incident, its emoji trackin
 state, so anyone could read the room's health without opening a tool. That is what
 this reproduces.
 
-**No new credential.** This deliberately does NOT add a bot token to the app's
-secret store. Kiro Crew already holds one for its Slack gateway, and the live
-``SlackClientOps`` is reachable in-process off gateway state — so this reuses it and
-introduces zero new secret material, no second rotation obligation, and no second
-copy to leak. Governance guidance on credential storage puts "prefer no secret to
-rotate" first and permits a stored third-party token only where no such path
-exists; here one does. The consequence is a real constraint, not a shortcut: if the
-operator has not configured Slack for Kiro Crew itself, this channel is simply
-unavailable, and ``configured()`` says so rather than prompting for a token.
+**No new credential.** This deliberately does NOT add a bot token to the app's secret
+store. Kiro Crew already holds one for its Slack gateway, and ``ctx.slack`` (App Kit level
+47, declared as ``permissions.slack``) posts through it — so this introduces zero new
+secret material, no second rotation obligation, and no second copy to leak. The
+consequence is a real constraint, not a shortcut: if the operator has not configured
+Slack for Kiro Crew itself, or has not added this channel to Kiro Crew's Slack settings,
+this channel is unavailable, and ``status()`` says which.
 
 **One message per incident, edited in place.** The pin board is only readable if an
 incident occupies ONE line that changes, not a stream of updates. So the first post
@@ -53,7 +51,7 @@ import asyncio
 import logging
 from typing import Any
 
-from . import policy_store, store
+from . import _host, policy_store, store
 from .models import (
     STATUS_DISPATCHED,
     STATUS_ESCALATED,
@@ -136,47 +134,115 @@ def set_settings(*, enabled: bool | None = None, channel_id: str | None = None) 
         policy_store.put(_CHANNEL_KEY, channel_id.strip())
 
 
-def client_from_state(state: Any | None) -> Any | None:
-    """Pull the live Slack client off gateway state, tolerating its absence.
+class BoardClient:
+    """The pin board's Slack client: ``ctx.slack``, in the shape the board was written to.
 
-    The client is passed in from the route layer (``request.app["state"]``) rather
-    than fetched from a module global, because Kiro Crew has no global state
-    accessor — state is per-application. That makes the dependency explicit and
-    lets every send be tested without a gateway.
+    ``ctx.slack`` (App Kit level 47, ``permissions.slack``) posts through the gateway's own
+    Slack connection, so this app holds no Slack token, and the gateway enforces ruling D7
+    on kirodotdev/KiroCrew#26967 on every call: it posts and edits only in a channel the
+    owner configured in Kiro Crew's own Slack settings, edits only a message this app
+    posted, and links a thread only to a slot this app owns. A refusal raises, and every
+    caller here treats a raise as "not written".
     """
-    return getattr(state, "slack_client", None) if state is not None else None
+
+    def __init__(self, seam: Any) -> None:
+        self._seam = seam
+
+    def available(self) -> bool:
+        """Whether the gateway's Slack connection is up and the grant holds (blocking)."""
+        try:
+            return bool(self._seam.available())
+        except Exception:  # noqa: BLE001 — a status probe must never raise
+            return False
+
+    def allows_channel(self, channel_id: str) -> bool:
+        """Whether *channel_id* is one the owner configured (blocking)."""
+        try:
+            return bool(self._seam.allows_channel(channel_id))
+        except Exception:  # noqa: BLE001 — a status probe must never raise
+            return False
+
+    async def post_blocks(self, channel: str, blocks: list[dict], text: str) -> str:
+        ts = await self._seam.post(channel, text, blocks=blocks)
+        return str(ts or "")
+
+    async def update_message(
+        self, channel: str, ts: str, text: str = "", blocks: list[dict] | None = None
+    ) -> None:
+        await self._seam.update(channel, ts, text=text, blocks=blocks)
+
+    async def post_message(self, channel: str, text: str, thread_ts: str | None = None) -> str:
+        ts = await self._seam.post(channel, text, thread_ts=thread_ts)
+        return str(ts or "")
+
+    async def link_thread(self, slot_key: str, channel: str, thread_ts: str) -> None:
+        await self._seam.link_thread(slot_key, channel, thread_ts)
+
+
+def board_client() -> BoardClient | None:
+    """The board client over ``ctx.slack``, or None on a gateway without the seam."""
+    seam = _host.slack()
+    return BoardClient(seam) if seam is not None else None
 
 
 def status(client: Any | None = None) -> dict[str, Any]:
-    """Why this channel is or is not usable — surfaced in Settings.
+    """Why this channel is or is not usable — surfaced in Settings. Blocking.
 
-    Distinguishes the three failure modes, because they need three different
-    fixes: not enabled (flip the toggle), no channel (name one), and no Slack on
-    Kiro Crew itself (configure the gateway's Slack integration — this app cannot
-    fix that for you, by design, since it holds no token of its own).
+    Distinguishes the failure modes, because each needs a different fix: not enabled
+    (flip the toggle), no channel (name one), no Slack seam on this Kiro Crew (update
+    it), the seam not usable (Kiro Crew's own Slack integration not connected, or the
+    owner has not approved ``permissions.slack`` yet — this app holds no token of its
+    own, by design), and a channel the owner has not configured in Kiro Crew's Slack
+    settings (add it there: the gateway posts nowhere else for an app). Blocking: the
+    seam reads its grant and the owner's channels, so call it off the event loop.
     """
     enabled = bool(policy_store.get(_ENABLED_KEY))
     chan = channel()
-    has_client = client is not None
+    seam_present = client is not None
+    connected = seam_present and _call_bool(client, "available")
+    allowed = connected and bool(chan) and _call_bool(client, "allows_channel", chan)
     if not enabled:
         detail = "Off. Turn on to mirror incidents to a Slack channel."
     elif not chan:
         detail = "No channel set — enter a channel ID (e.g. C0123456789)."
-    elif not has_client:
+    elif not seam_present:
         detail = (
-            "Kiro Crew's own Slack integration is not connected, so there is "
-            "nothing to post with. This app deliberately stores no Slack token "
-            "of its own — configure Slack in Settings and it will work here."
+            "This Kiro Crew cannot post to Slack for an app (App Kit level "
+            f"{_host.SLACK_SDK_LEVEL} is needed). Update Kiro Crew and it will work here."
+        )
+    elif not connected:
+        detail = (
+            "Kiro Crew is not posting to Slack for this app. Connect Kiro Crew's own "
+            "Slack integration in Settings, and approve Slack for this app on its page "
+            "in the App Store if Kiro Crew asks. This app deliberately stores no Slack "
+            "token of its own."
+        )
+    elif not allowed:
+        detail = (
+            f"Kiro Crew posts for an app only in a channel its owner configured. Add "
+            f"{chan} to the Slack channels in Kiro Crew's Settings > Slack."
         )
     else:
         detail = f"Mirroring incidents to {chan}."
     return {
         "enabled": enabled,
         "channel": chan,
-        "slack_available": has_client,
-        "ready": enabled and bool(chan) and has_client,
+        "slack_available": connected,
+        "channel_configured": allowed,
+        "ready": enabled and bool(chan) and connected and allowed,
         "detail": detail,
     }
+
+
+def _call_bool(client: Any, name: str, *args: Any) -> bool:
+    method = getattr(client, name, None)
+    if not callable(method):
+        # A fake client that predates the check answers yes, as the built-in's did.
+        return True
+    try:
+        return bool(method(*args))
+    except Exception:  # noqa: BLE001 — a status probe must never raise
+        return False
 
 
 def _clip(text: str, limit: int) -> str:
@@ -341,42 +407,37 @@ async def publish(incident: Incident, client: Any | None) -> bool:
     return True
 
 
-def link_thread_to_investigation(incident: Incident, state: Any | None) -> bool:
+async def link_thread_to_investigation(incident: Incident) -> bool:
     """Register the board message's ts with the host so a REPLY reaches the agent.
 
-    Without this the board is write-only. The app records ``slack_thread_ts`` on its own
-    incident record, but inbound Slack routing looks the thread up in the HOST's
-    session map (``DashboardState.link_slack`` → ``sessions.set_slack_link``), which
-    nothing here ever populated. So a reply into the thread resolved to no session and
-    was dropped **silently** — no error, no ephemeral — while the app store listing
-    advertised "replyable Slack threads". An operator who answered a question believed
-    they had answered it.
+    Without this the board is write-only: inbound Slack routing looks the thread up in the
+    host's session map, which only a link populates, so a reply into an unlinked thread
+    resolves to no session and is dropped. ``ctx.slack.link_thread`` makes the link, and
+    the gateway refuses it unless the slot is one this app owns and the thread is a board
+    message this app posted (ruling D7). An investigation slot an agent created is not
+    this app's, so its thread stays unlinked and the route reports
+    ``slack_thread_replyable: false``.
 
-    In-process through ``DashboardState`` for the same reasons ``_slot_state`` is: an
-    HTTP call to our own gateway would need an auth token and can deadlock the loop.
-
-    Returns whether the link was made. Never raises, and a host without the method (or
-    without the slot yet) is a no-op — the slot is created by the dispatch SOP after the
-    claim, so early calls are expected to miss and later ones succeed.
+    Returns whether the link was made. Never raises, and a host without the seam (or
+    without the slot yet) is a no-op — the slot is created after the claim, so early calls
+    are expected to miss and later ones succeed.
     """
-    if state is None or not incident.slack_thread_ts or not configured():
+    if not incident.slack_thread_ts:
+        return False
+    ok, chan = await asyncio.to_thread(lambda: (configured(), channel()))
+    if not ok:
+        return False
+    client = board_client()
+    if client is None:
         return False
     slot_key = incident.slot_key or f"{APP_NAME}-{incident.incident_id}"
-    linker = getattr(state, "link_slack", None)
-    if linker is None:
-        return False
-    # Only link a slot that exists: link_slack silently returns on an unknown slot, and
-    # we want to report honestly whether the thread is actually answerable.
-    getter = getattr(state, "get_slot", None)
     try:
-        if getter is not None and getter(slot_key) is None:
-            return False
-        linker(slot_key, incident.slack_thread_ts, channel())
+        await client.link_thread(slot_key, chan, incident.slack_thread_ts)
     except Exception as exc:  # noqa: BLE001 — never fatal to a dispatch cycle
-        logger.warning(
-            "ops-mission-control: could not link Slack thread for %s: %s",
+        logger.info(
+            "ops-mission-control: Slack thread for %s not linked: %s",
             incident.incident_id,
-            exc,
+            getattr(exc, "code", None) or exc,
         )
         return False
     logger.info(

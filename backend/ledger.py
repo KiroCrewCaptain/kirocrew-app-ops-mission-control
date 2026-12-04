@@ -30,12 +30,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from ._host import platform_compat
 from .models import (
     CONFIDENCE_DECAY,
     CONFIDENCE_HIGH,
@@ -43,7 +41,7 @@ from .models import (
     LedgerEntry,
     utc_now_iso,
 )
-from ._host import app_data_dir, atomic_write, ensure_directory, owner_only_opener_for
+from ._host import app_data_dir, atomic_write, ensure_directory, locked, owner_only_opener_for
 
 logger = logging.getLogger(__name__)
 
@@ -157,32 +155,25 @@ class _LedgerLock:
     construction — append-only, deduped on read — but ``_write_all`` is not, which is why the
     lock guards the read-modify-write span, not just the write.
 
-    Routed through ``platform_compat.file_lock`` so it works on Windows, where ``fcntl`` does
-    not exist.
+    Routed through the gateway's lock (``_host.locked``) so it works on Windows, where ``fcntl``
+    does not exist.
     """
 
     def __init__(self) -> None:
-        self._fd: int | None = None
+        self._held: Any = None
 
     def __enter__(self) -> _LedgerLock:
         lock_file = app_data_dir(APP_NAME) / _LOCK_FILENAME
         ensure_directory(lock_file.parent)
-        self._fd = platform_compat.open_create_or_existing(str(lock_file), os.O_RDWR, 0o600)
-        try:
-            platform_compat.acquire_lock(self._fd, exclusive=True)
-        except OSError:
-            os.close(self._fd)
-            self._fd = None
-            raise
+        held = locked(lock_file)
+        held.__enter__()
+        self._held = held
         return self
 
     def __exit__(self, *exc: object) -> None:
-        if self._fd is not None:
-            try:
-                platform_compat.release_lock(self._fd)
-            finally:
-                os.close(self._fd)
-                self._fd = None
+        held, self._held = self._held, None
+        if held is not None:
+            held.__exit__(None, None, None)
 
 
 def read_entries() -> list[LedgerEntry]:

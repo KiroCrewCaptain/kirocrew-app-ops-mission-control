@@ -140,9 +140,10 @@ def _store_read_refusal(exc: Exception, *, code: str) -> web.Response:
 
 
 def _slack_client(request: web.Request) -> Any | None:
-    """The gateway's live Slack client, or None when Slack is not configured.
+    """The pin board's client over ``ctx.slack``, or None on a gateway without the seam.
 
-    Passed explicitly into slack_out rather than fetched from a global: Kiro Crew
-    has no global state accessor, and an explicit dependency is testable.
+    Passed explicitly into slack_out rather than fetched where it is used, so every send
+    can be tested with a fake client. *request* is unused: the seam is this app's own.
     """
-    return slack_out.client_from_state(request.app.get("state"))
+    del request
+    return slack_out.board_client()

@@ -16,7 +16,7 @@ import asyncio
 import json
 import logging
 import shutil
-from pathlib import Path
+import subprocess
 from typing import Any
 
 from ..models import (
@@ -38,12 +38,7 @@ from .base import (
     ActionResult,
     TruncatedSignals,
 )
-from .._host import kill_and_reap, redact_via_context
-from .._host import (
-    create_subprocess_limited,
-    sandboxed_spawn_argv,
-    sandboxed_spawn_argv_async,
-)
+from .._host import redact_via_context, run_sandboxed_async
 
 logger = logging.getLogger(__name__)
 
@@ -68,45 +63,25 @@ def _gh_available() -> bool:
 async def _run_gh(args: list[str]) -> tuple[int, str, str]:
     """Run ``gh`` with a timeout, returning ``(rc, stdout, stderr)``.
 
-    Routed through ``sandboxed_spawn_argv`` (OS filesystem isolation +
-    credential-scrubbed environment) and given a kernel resource ceiling via
-    ``create_subprocess_limited``, because the repo, label set, and comment body
-    all come from config an agent can influence — and ``gh`` reads the repo's own
-    config on the way. This is the chokepoint ``test/test_spawn_audit.py``
-    requires every agent-influenced spawn to use.
+    Routed through the gateway's sandboxed child (``backend_sdk.run_sandboxed_async``,
+    the ``standard`` tier: OS filesystem isolation, the scrubbed environment and the
+    gateway's resource limits, with the child's whole tree killed and reaped past the
+    timeout), because the repo, label set, and comment body all come from config an
+    agent can influence — and ``gh`` reads the repo's own config on the way.
 
     Never raises for a non-zero exit — the caller decides whether that is a
-    source-level error or an expected condition (e.g. a repo without issues).
+    source-level error or an expected condition (e.g. a repo without issues). A sandbox
+    that refuses the spawn raises ``SandboxUnavailableError``, as before.
     """
-    argv, env, cleanup = await sandboxed_spawn_argv_async(
-        [_GH_BINARY, *args], _prepare=sandboxed_spawn_argv
-    )
     try:
-        # `create_subprocess_limited`, NOT `preexec_fn=resource_limit_preexec()`: on an
-        # ASYNC spawn a preexec_fn forces a plain fork() of the threaded gateway and runs
-        # Python in the child before exec, which can wedge the event loop and leak every
-        # inherited fd. The shim applies the same limits post-exec. See
-        # `test/test_spawn_preexec_guard.py` and the fuller note on
-        # `ledger_sync._git`.
-        proc = await create_subprocess_limited(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_GH_TIMEOUT_SECS)
-        except asyncio.TimeoutError:
-            await kill_and_reap(proc)
-            return 1, "", f"gh timed out after {_GH_TIMEOUT_SECS:.0f}s"
-        return (
-            proc.returncode or 0,
-            stdout.decode("utf-8", errors="replace"),
-            stderr.decode("utf-8", errors="replace"),
-        )
-    finally:
-        if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
+        done = await run_sandboxed_async([_GH_BINARY, *args], timeout=_GH_TIMEOUT_SECS)
+    except subprocess.TimeoutExpired:
+        return 1, "", f"gh timed out after {_GH_TIMEOUT_SECS:.0f}s"
+    return (
+        done.returncode or 0,
+        (done.stdout or b"").decode("utf-8", errors="replace"),
+        (done.stderr or b"").decode("utf-8", errors="replace"),
+    )
 
 
 class GitHubIssuesAdapter:

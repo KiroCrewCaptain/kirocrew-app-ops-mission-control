@@ -3,8 +3,8 @@
 The ``webhooks`` scope (``kiro_crew.webhook_sources``) names the inbound sources a
 policy permits. ``app.json`` declares ``permissions.webhookSource``, so the id is this
 app's name, ``ops-mission-control``. The webhook provider asks the gateway's
-``ctx.webhook_source`` seam when it has one, and ``source_refusal`` by name on an
-older gateway, before its own switch, token or signature checks, so a policy that
+``ctx.webhook_source`` seam (a gateway without it refuses every delivery) before its
+own switch, token or signature checks, so a policy that
 does not name the source refuses it, and an LTS build refuses it with no
 policy at all (RFC crew-lts-edition, appendix Red "Webhooks by source").
 """
@@ -85,7 +85,6 @@ def test_the_manifest_declares_the_webhook_source() -> None:
 
 def test_the_gateway_seam_answers_when_it_is_there(monkeypatch) -> None:
     monkeypatch.setattr(webhook, "provider_enabled", lambda _id: False)
-    monkeypatch.setattr(webhook, "source_refusal", lambda _s: pytest.fail("asked by name"))
     refusing = _Seam("webhook source 'ops-mission-control' refused by the security policy")
     monkeypatch.setattr(_host, "_ctx", SimpleNamespace(webhook_source=refusing))
     assert webhook.enqueue(b"{}", "sha256=x") == (False, refusing.answer)
@@ -95,12 +94,12 @@ def test_the_gateway_seam_answers_when_it_is_there(monkeypatch) -> None:
     assert (refusing.calls, permitting.calls) == (1, 1)
 
 
-def test_an_older_gateway_is_asked_by_name(monkeypatch) -> None:
-    monkeypatch.setattr(webhook, "provider_enabled", lambda _id: False)
-    asked: list[str] = []
-    monkeypatch.setattr(webhook, "source_refusal", lambda s: asked.append(s) or "")
+def test_a_gateway_without_the_seam_refuses_every_delivery(monkeypatch) -> None:
+    """No ``ctx.webhook_source`` (no context, or a gateway below level 7): fail closed."""
+    monkeypatch.setattr(webhook, "provider_enabled", lambda _id: True)
     for ctx in (None, SimpleNamespace(), SimpleNamespace(webhook_source=None)):
         monkeypatch.setattr(_host, "_ctx", ctx)
         assert _host.webhook_source() is None
-        assert webhook.enqueue(b"{}", "sha256=x") == (False, "webhook source is not enabled")
-    assert asked == [_host.APP_NAME] * 3
+        accepted, reason = webhook.enqueue(b"{}", "sha256=x")
+        assert accepted is False
+        assert "fail-closed" in reason

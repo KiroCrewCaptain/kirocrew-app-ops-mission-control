@@ -132,7 +132,9 @@ _HISTORIC_SIGNATURES: dict[str, str] = {
     ),
     "_sink_refuses": "(sink: 'Any', action: 'str') -> 'str'",
     "_slack_client": "(request: 'web.Request') -> 'Any | None'",
-    "_slot_state": "(request: 'web.Request', slot_key: 'str') -> 'dict[str, Any] | None'",
+    "_slot_state": (
+        "(slots: 'dict[str, dict[str, Any]]', slot_key: 'str') -> 'dict[str, Any] | None'"
+    ),
     "_store_read_refusal": "(exc: 'Exception', *, code: 'str') -> 'web.Response'",
     "_url_has_userinfo": "(remote: 'str') -> 'bool'",
     "_webhook_reject_status": "(detail: 'str') -> 'int'",
@@ -495,15 +497,20 @@ class TestAStaleClientCannotMoveTheReplacementIncident(_Home):
     async def test_the_board_reads_the_derived_slot_never_the_stored_one(self) -> None:
         incident = self._claim()
         store.update_fields(incident.incident_id, slot_key="ops-mission-control-someone-else")
+        from backend import gateway_api
+        from backend.http_routes import board
+
         asked: list[str] = []
 
-        class _State:
-            @staticmethod
-            def get_slot(key: str) -> None:
-                asked.append(key)
-                return None
+        def _spy(_slots: dict, key: str) -> None:
+            asked.append(key)
+            return None
 
-        response = await routes._handle_state(_request(state=_State()))
+        with (
+            mock.patch.object(gateway_api, "own_slots", mock.AsyncMock(return_value={})),
+            mock.patch.object(board, "_slot_state", _spy),
+        ):
+            response = await routes._handle_state(_request())
         self.assertEqual(response.status, 200)
         self.assertEqual(asked, [routes.canonical_slot_key(incident.incident_id)])
 
@@ -636,9 +643,7 @@ class TestEverySeamControlsItsCallSites(_Home):
             "signals": lambda: routes._handle_signals(_request()),
             "providers": lambda: routes._handle_providers(_request()),
             "rotation": lambda: routes._handle_rotation(_request()),
-            "rotation_arm": lambda: routes._handle_rotation_arm(
-                _request(state=types.SimpleNamespace(crons=object()))
-            ),
+            "rotation_arm": lambda: routes._handle_rotation_arm(_request()),
             "claim": lambda: routes._handle_claim(_request({"signal": {"id": "x"}})),
             "put_provider_config": lambda: routes._handle_put_provider_config(
                 _owner_request({"site": "datadoghq.eu"}, match={"provider_id": "datadog"})
@@ -649,6 +654,14 @@ class TestEverySeamControlsItsCallSites(_Home):
                 )
             ),
         }
+        # The arm route asks `ctx.cron` before the registry; give it this app's own jobs.
+        from backend import _host
+
+        self.enterContext(
+            mock.patch.object(
+                _host.context(), "cron", types.SimpleNamespace(list_jobs_async=mock.AsyncMock())
+            )
+        )
         for label, call in cases.items():
             with self.subTest(handler=label):
                 with mock.patch.object(routes, "get_registry", side_effect=_SeamReached(label)):
@@ -791,7 +804,9 @@ class TestEverySeamControlsItsCallSites(_Home):
             "stored_proposal": lambda: routes._execute_stored_proposal(
                 incident, {"action": models.ACTION_COMMENT, "note": "n"}, permit
             ),
-            "settings": lambda: routes._handle_put_settings(_owner_request({"mode": "observe"})),
+            "settings": lambda: routes._handle_put_settings(
+                _owner_request({"primary_instance": False})
+            ),
         }
         for label, call in cases.items():
             with self.subTest(site=label):
@@ -923,8 +938,10 @@ class TestSeamsReachTheHelpersBehindAHandler(_Home):
     async def test_a_refused_settings_write_audits_through_routes(self) -> None:
         audited = self.enterContext(mock.patch.object(routes, "_audit"))
         refuse = PermissionError(13, "Permission denied")
-        with mock.patch.object(policy_store, "set_ceiling", side_effect=refuse):
-            response = await routes._handle_put_settings(_owner_request({"mode": "observe"}))
+        with mock.patch.object(policy_store, "put", side_effect=refuse):
+            response = await routes._handle_put_settings(
+                _owner_request({"primary_instance": False})
+            )
         self.assertEqual(response.status, 503)
         self.assertEqual(
             audited.call_args_list, [mock.call("settings_put", "refused after []", "failure")]
@@ -1151,39 +1168,43 @@ class TestTheBoardReads(_Home):
                 self.assertEqual(_payload(response)["code"], "unknown_incident")
 
     def test_a_slot_read_degrades_to_no_evidence(self) -> None:
-        """Every way the slot lookup cannot answer reads as "no evidence", never a 500."""
-
-        class _Raising:
-            @staticmethod
-            def get_slot(key: str) -> None:
-                raise RuntimeError("state exploded")
-
-        class _Empty:
-            @staticmethod
-            def get_slot(key: str) -> None:
-                return None
-
-        self.assertIsNone(routes._slot_state(_request(state=_Empty()), ""))
-        self.assertIsNone(routes._slot_state(_request(state=object()), "k"))
-        self.assertIsNone(routes._slot_state(_request(state=_Raising()), "k"))
-        self.assertIsNone(routes._slot_state(_request(state=_Empty()), "k"))
+        """A slot this app does not own (or none) reads as "no evidence", never a 500."""
+        self.assertIsNone(routes._slot_state({}, ""))
+        self.assertIsNone(routes._slot_state({}, "k"))
+        self.assertIsNone(routes._slot_state({"k": "not a row"}, "k"))
 
     def test_a_slot_reports_its_message_roles(self) -> None:
-        slot = types.SimpleNamespace(
-            running=True,
-            waiting_for_input=False,
-            messages=[types.SimpleNamespace(role="user"), {"role": "assistant"}],
-        )
-        state = types.SimpleNamespace(get_slot=lambda key: slot)
+        row = {
+            "running": True,
+            "pending_approval": False,
+            "needs_input": False,
+            "waiting_for_input": True,
+            "messages": [{"role": "user"}, {"role": "assistant"}, "junk"],
+        }
         self.assertEqual(
-            routes._slot_state(_request(state=state), "k"),
+            routes._slot_state({"k": row}, "k"),
             {
                 "running": True,
                 "pending_approval": False,
                 "waiting_for_input": False,
-                "messages": [{"role": "user"}, {"role": "assistant"}],
+                "messages": [{"role": "user"}, {"role": "assistant"}, {"role": None}],
             },
         )
+
+    async def test_the_board_reads_only_the_slots_this_app_owns(self) -> None:
+        from backend import gateway_api
+        from backend.http_routes import board
+
+        with mock.patch.object(
+            gateway_api, "own_slots", mock.AsyncMock(return_value={"k": {"running": True}})
+        ):
+            self.assertEqual(await board._own_slots(), {"k": {"running": True}})
+        with mock.patch.object(
+            gateway_api,
+            "own_slots",
+            mock.AsyncMock(side_effect=gateway_api.GatewayUnavailable("no token")),
+        ):
+            self.assertEqual(await board._own_slots(), {})
 
 
 class TestTheLifecycleAndConfigurationEdges(_Home):
@@ -1275,8 +1296,6 @@ class TestTheLifecycleAndConfigurationEdges(_Home):
 
     async def test_every_settings_field_lands_in_one_request(self) -> None:
         body = {
-            "mode": "observe",
-            "autonomy_rules": [],
             "schedule_github_login": "octo-cat",
             "schedule_strict_gating": True,
             "pagerduty_user_id": "PXXXXXX",

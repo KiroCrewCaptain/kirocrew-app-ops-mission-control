@@ -543,29 +543,29 @@ class _FakeProc:
         self.killed = True
 
 
-def _install_spawn(monkeypatch, proc: Any, *, cleanup: str | None) -> list[dict[str, Any]]:
+def _install_spawn(monkeypatch, proc: Any) -> list[dict[str, Any]]:
+    """Stand the gateway's ``run_sandboxed_async`` in: record the call, answer like it."""
+    import subprocess
+
     seen: list[dict[str, Any]] = []
 
-    def _argv(argv: list[str], *_a: Any, **_k: Any):
-        return list(argv), {"PATH": "/usr/bin"}, cleanup
-
-    async def _spawn(*args: str, **kwargs: Any):
-        seen.append({"argv": list(args), "kwargs": kwargs})
+    async def _run(argv: list[str], **kwargs: Any):
+        seen.append({"argv": list(argv), "kwargs": kwargs})
         if isinstance(proc, BaseException):
             raise proc
-        return proc
+        if proc._hang:
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        out, err = await proc.communicate()
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
-    monkeypatch.setattr(ls, "sandboxed_spawn_argv", _argv)
-    monkeypatch.setattr(ls, "create_subprocess_limited", _spawn)
+    monkeypatch.setattr(ls, "run_sandboxed_async", _run)
     return seen
 
 
 @pytest.mark.asyncio
-async def test_git_decodes_both_streams_and_unlinks_the_temp_profile(omc, monkeypatch, tmp_path):
-    profile = tmp_path / "sandbox-profile"
-    _write(profile, "(version 1)\n")
+async def test_git_decodes_both_streams_through_the_gateways_sandbox(omc, monkeypatch):
     proc = _FakeProc(rc=0, out=b"main\n", err=b"hint\n")
-    seen = _install_spawn(monkeypatch, proc, cleanup=str(profile))
+    seen = _install_spawn(monkeypatch, proc)
 
     rc, out, err = await _REAL_GIT("symbolic-ref", "--short", "HEAD")
 
@@ -581,31 +581,31 @@ async def test_git_decodes_both_streams_and_unlinks_the_temp_profile(omc, monkey
         "HEAD",
     ]
     assert seen[0]["kwargs"]["cwd"] == str(ls._repo_root())
-    assert seen[0]["kwargs"]["env"] == {"PATH": "/usr/bin"}
-    assert not profile.exists(), "the caller owns unlinking the temp profile"
+    assert seen[0]["kwargs"]["timeout"] == ls.GIT_TIMEOUT_SECS
+    # The gateway scrubs the environment itself; the app hands it none.
+    assert "env" not in seen[0]["kwargs"]
 
 
 @pytest.mark.asyncio
 async def test_git_normalizes_a_none_returncode_to_zero(omc, monkeypatch):
-    """``Popen.returncode`` can still be ``None`` right after ``communicate``."""
-    _install_spawn(monkeypatch, _FakeProc(rc=None), cleanup=None)
+    """A completed process can still report ``None``; it reads as success."""
+    _install_spawn(monkeypatch, _FakeProc(rc=None))
     rc, _, _ = await _REAL_GIT("status", "--porcelain")
     assert rc == 0
 
 
 @pytest.mark.asyncio
 async def test_git_undecodable_output_does_not_raise(omc, monkeypatch):
-    _install_spawn(monkeypatch, _FakeProc(out=b"\xff\xfe not utf8"), cleanup=None)
+    _install_spawn(monkeypatch, _FakeProc(out=b"\xff\xfe not utf8"))
     rc, out, _ = await _REAL_GIT("log")
     assert rc == 0
     assert "not utf8" in out
 
 
 @pytest.mark.asyncio
-async def test_git_kills_and_reports_a_hung_invocation(omc, monkeypatch):
-    """A hung fetch must not stall the dispatch heartbeat, which is the caller."""
-    proc = _FakeProc(hang=True)
-    _install_spawn(monkeypatch, proc, cleanup=None)
+async def test_git_reports_a_hung_invocation(omc, monkeypatch):
+    """A hung fetch must not stall the dispatch heartbeat: the gateway reaps it."""
+    _install_spawn(monkeypatch, _FakeProc(hang=True))
     monkeypatch.setattr(ls, "GIT_TIMEOUT_SECS", 0.01)
 
     rc, out, err = await _REAL_GIT("fetch", "--quiet", "origin", "main")
@@ -613,12 +613,11 @@ async def test_git_kills_and_reports_a_hung_invocation(omc, monkeypatch):
     assert rc == 124
     assert out == ""
     assert "timed out after 0.01s" in err
-    assert proc.killed is True
 
 
 @pytest.mark.asyncio
 async def test_git_reports_a_missing_binary_instead_of_raising(omc, monkeypatch):
-    _install_spawn(monkeypatch, OSError("No such file or directory: 'git'"), cleanup=None)
+    _install_spawn(monkeypatch, OSError("No such file or directory: 'git'"))
     rc, out, err = await _REAL_GIT("init", "-q")
     assert (rc, out) == (127, "")
     assert err.startswith("could not run git:")

@@ -1,17 +1,15 @@
 """Every way this app reaches the gateway fails CLOSED when the gateway lacks it.
 
-``backend/_host.py`` feature-detects the App Kit seams on the hook context and
-resolves the gateway functions that have no seam yet, each with a stand-in. These
-tests take each one away and check the app refuses rather than weakening: no owner
-gate refuses the owner too, no scrubber masks the text, no secret store holds no
-secret, no sandbox starts no child, no governance answer admits no webhook, no
-admission loads no companion, and a route that needs a missing function answers a
-coded 503 instead of running without it.
+``backend/_host.py`` feature-detects the App Kit seams on the hook context and looks up
+the backend SDK's names by spelling. These tests take each one away and check the app
+refuses rather than weakening: no owner gate refuses the owner too, no scrubber masks
+the text, no SDK writes no file and starts no child, no governance answer admits no
+webhook, no admission loads no companion, and a route that needs a missing control
+answers a coded 503 instead of running without it.
 """
 
 from __future__ import annotations
 
-import inspect
 import json
 import unittest
 from pathlib import Path
@@ -109,10 +107,12 @@ class TestTheContextSeams(unittest.IsolatedAsyncioTestCase):
 
     def test_no_embed_seam_means_no_vectors(self) -> None:
         _host.bind(SimpleNamespace())
-        self.assertIsNone(_host.embed_fn())
-        embed = SimpleNamespace(embed_sync=lambda _t: [0.0])
+        self.assertIsNone(_host.embedder())
+        _host.bind(SimpleNamespace(embed=SimpleNamespace(embed_sync=lambda _t: [0.0], available=lambda: False)))
+        self.assertIsNone(_host.embedder())
+        embed = SimpleNamespace(embed_sync=lambda _t: [0.0], available=lambda: True)
         _host.bind(SimpleNamespace(embed=embed))
-        self.assertIs(_host.embed_fn(), embed.embed_sync)
+        self.assertIs(_host.embedder(), embed)
 
     def test_the_data_dir_is_the_contexts_and_only_this_apps(self) -> None:
         import tempfile
@@ -125,6 +125,32 @@ class TestTheContextSeams(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(_host.HostUnavailable):
                 _host.app_data_dir("another-app")
 
+    def test_no_context_has_no_data_dir(self) -> None:
+        _host.bind(None)
+        with self.assertRaises(_host.HostUnavailable):
+            _host.app_data_dir()
+
+    def test_the_data_home_is_the_contexts(self) -> None:
+        _host.bind(make_ctx())
+        self.assertEqual(_host.data_home(), make_ctx().data_home)
+        _host.bind(SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL - 1, data_home=Path("x")))
+        with self.assertRaises(_host.HostUnavailable):
+            _host.data_home()
+
+    def test_a_seam_below_the_required_level_is_absent(self) -> None:
+        cron = SimpleNamespace(list_jobs_async=lambda *_a: [])
+        _host.bind(SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL, cron=cron))
+        self.assertIs(_host.cron_service(), cron)
+        _host.bind(SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL - 1, cron=cron))
+        self.assertIsNone(_host.cron_service())
+
+    def test_slack_needs_its_own_level(self) -> None:
+        seam = SimpleNamespace(post=lambda *_a, **_k: None)
+        _host.bind(SimpleNamespace(sdk_level=_host.SLACK_SDK_LEVEL, slack=seam))
+        self.assertIs(_host.slack(), seam)
+        _host.bind(SimpleNamespace(sdk_level=_host.SLACK_SDK_LEVEL - 1, slack=seam))
+        self.assertIsNone(_host.slack())
+
     def test_sdk_level_reads_only_an_int(self) -> None:
         self.assertEqual(_host.sdk_level(SimpleNamespace()), 0)
         self.assertEqual(_host.sdk_level(SimpleNamespace(sdk_level=True)), 0)
@@ -133,50 +159,59 @@ class TestTheContextSeams(unittest.IsolatedAsyncioTestCase):
 
 
 class TestEveryStandInRefuses(unittest.IsolatedAsyncioTestCase):
-    async def test_each_callable_stand_in_raises_host_unavailable(self) -> None:
-        for surface, names in _host._STAND_INS.items():
-            for name, value in names.items():
-                if not callable(value) or isinstance(value, type):
-                    continue
-                if surface in {"webhook_sources", "app_manager"}:
-                    continue
-                with self.subTest(name=f"{surface}.{name}"):
-                    with self.assertRaises(_host.HostUnavailable):
-                        result = value("x")
-                        if inspect.isawaitable(result):
-                            await result
+    """Without the backend SDK (absent, or older than the level the app needs)."""
 
-    def test_the_sandbox_stand_ins_raise_the_class_the_app_catches(self) -> None:
-        self.assertTrue(issubclass(_host._STAND_INS["sandbox"]["SandboxUnavailableError"], _host.HostUnavailable))
-        with self.assertRaises(_host._STAND_INS["sandbox"]["SandboxUnavailableError"]):
-            _host._STAND_INS["sandbox"]["sandboxed_spawn_argv"](["git", "status"])
+    def setUp(self) -> None:
+        patcher = mock.patch.object(_host, "_sdk_module", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def test_no_governance_answer_admits_no_webhook(self) -> None:
-        self.assertTrue(_host._STAND_INS["webhook_sources"]["source_refusal"]("ops-mission-control"))
+    def test_every_sdk_name_is_absent(self) -> None:
+        for name in _host.SDK_NAMES:
+            with self.subTest(name=name):
+                self.assertIsNone(_host.sdk(name))
+                with self.assertRaises(_host.HostUnavailable):
+                    _host.require_sdk(name)
 
-    def test_no_enable_answer_is_disabled(self) -> None:
-        self.assertFalse(_host._STAND_INS["app_manager"]["is_app_enabled"]("ops-mission-control"))
+    def test_an_older_sdk_counts_as_none(self) -> None:
+        old = SimpleNamespace(SDK_LEVEL=_host.REQUIRED_SDK_LEVEL - 1, atomic_write=print)
+        with mock.patch.object(_host, "_sdk_module", return_value=old):
+            self.assertIsNone(_host.sdk("atomic_write"))
+        boolean = SimpleNamespace(SDK_LEVEL=True, atomic_write=print)
+        with mock.patch.object(_host, "_sdk_module", return_value=boolean):
+            self.assertIsNone(_host.sdk("atomic_write"))
 
-    def test_the_optional_features_are_absent_not_faked(self) -> None:
-        for surface in (
-            "vector_memory",
-            "memory_config",
-            "memory_sections",
-            "memory_provider",
-            "embeddings",
-        ):
-            with self.subTest(surface=surface):
-                self.assertTrue(all(v is None for v in _host._STAND_INS[surface].values()))
-        self.assertIsNone(_host._STAND_INS["notifications"]["NotificationPayload"])
+    def test_the_file_helpers_refuse(self) -> None:
+        with self.assertRaises(_host.HostUnavailable):
+            _host.atomic_write(Path("x"), "y")
+        with self.assertRaises(_host.HostUnavailable):
+            _host.ensure_directory(Path("x"))
+        with self.assertRaises(_host.HostUnavailable):
+            with _host.locked(Path("x.lock")):
+                self.fail("entered a lock the host does not provide")
+        with self.assertRaises(_host.HostUnavailable):
+            list(_host.iter_credential_matches("x"))
+        with self.assertRaises(_host.HostUnavailable):
+            _host.sanitize_json_values({"a": "b"})
 
-    def test_host_name_refuses_a_missing_name(self) -> None:
-        with mock.patch.object(_host, "_attr", return_value=None):
-            with self.assertRaises(_host.HostUnavailable):
-                _host.host_name("vector_memory", "VectorMemoryStore")
+    async def test_the_sandbox_refuses_with_the_class_the_app_catches(self) -> None:
+        with self.assertRaises(_host.SandboxUnavailableStandIn):
+            await _host.run_sandboxed_async(["git", "status"])
+        with self.assertRaises(_host.SandboxUnavailableStandIn):
+            _host.run_sandboxed(["gh", "api", "user"])
+        self.assertTrue(issubclass(_host.SandboxUnavailableStandIn, _host.HostUnavailable))
+
+    def test_missing_names_every_absent_control(self) -> None:
+        _host.bind(SimpleNamespace())
+        absent = _host.missing()
+        for name in _host.SDK_NAMES:
+            self.assertIn(f"backend_sdk.{name}", absent)
+        self.assertIn("ctx.data_home", absent)
+        self.assertIn("ctx.entry_point_admission", absent)
 
 
-class TestAppBehaviourWithoutTheHostFunctions(unittest.IsolatedAsyncioTestCase):
-    async def test_a_secret_write_without_the_store_is_a_coded_503_and_writes_nothing(self) -> None:
+class TestAppBehaviourWithoutTheHostControls(unittest.IsolatedAsyncioTestCase):
+    async def test_a_secret_write_without_the_sdk_is_a_coded_503_and_writes_nothing(self) -> None:
         from backend import secrets
 
         async def owner(_request: web.Request, _operation: str) -> None:
@@ -190,15 +225,12 @@ class TestAppBehaviourWithoutTheHostFunctions(unittest.IsolatedAsyncioTestCase):
         client = TestClient(TestServer(app))
         await client.start_server()
         self.addAsyncCleanup(client.close)
-        registry = SimpleNamespace(catalog=lambda: [SimpleNamespace(id="pagerduty", secret_fields=("api_token",))])
+        registry = SimpleNamespace(
+            catalog=lambda: [SimpleNamespace(id="pagerduty", secret_fields=("api_token",))]
+        )
         with (
             mock.patch.object(routes, "get_registry", return_value=registry),
-            mock.patch.object(secrets, "config_dir", _host._STAND_INS["config"]["config_dir"]),
-            mock.patch.object(
-                secrets,
-                "publish_through_auth_store_staging",
-                _host._STAND_INS["hidden_leaf_staging"]["publish_through_auth_store_staging"],
-            ),
+            mock.patch.object(_host, "_sdk_module", return_value=None),
         ):
             resp = await client.put(
                 "/api/apps/ops-mission-control/providers/pagerduty/secret",
@@ -206,14 +238,13 @@ class TestAppBehaviourWithoutTheHostFunctions(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(resp.status, 503)
         self.assertEqual((await resp.json())["code"], "host_unsupported")
-        # Nothing reached the real store: the data home holds no secret file.
         self.assertFalse(secrets.secrets_path().exists())
 
     def test_a_webhook_without_governance_is_refused(self) -> None:
         from backend.providers import webhook
 
-        with mock.patch.object(webhook, "source_refusal", _host._STAND_INS["webhook_sources"]["source_refusal"]):
-            ok, reason = webhook.enqueue(b'{"title": "disk full"}', "sig")
+        _host.bind(SimpleNamespace())
+        ok, reason = webhook.enqueue(b'{"title": "disk full"}', "sig")
         self.assertFalse(ok)
         self.assertIn("fail-closed", reason)
         self.assertEqual(webhook.queue_depth(), 0)
@@ -221,20 +252,30 @@ class TestAppBehaviourWithoutTheHostFunctions(unittest.IsolatedAsyncioTestCase):
     def test_a_companion_without_admission_is_never_loaded(self) -> None:
         from backend import companion
 
+        _host.bind(SimpleNamespace())
         ep = SimpleNamespace(name="acme", value="acme_ops:register", dist=None)
-        with (
-            mock.patch.object(companion, "seed_default_policy", _host._STAND_INS["admission"]["seed_default_policy"]),
-            mock.patch.object(companion, "evaluate_admission", _host._STAND_INS["admission"]["evaluate_admission"]),
-        ):
-            allowed, _reason = companion._admitted(ep)  # type: ignore[arg-type]
+        allowed, _reason = companion._admitted(ep)  # type: ignore[arg-type]
         self.assertFalse(allowed)
 
-    def test_without_the_shared_vector_store_dispatch_keeps_fingerprint_recall(self) -> None:
+    def test_an_admission_answer_that_is_not_a_plain_true_is_refused(self) -> None:
+        from backend import companion
+
+        answer = SimpleNamespace(admitted="yes", reason="allowlisted")
+        _host.bind(
+            SimpleNamespace(
+                sdk_level=_host.REQUIRED_SDK_LEVEL, entry_point_admission=lambda _ep: answer
+            )
+        )
+        ep = SimpleNamespace(name="acme", value="acme_ops:register", dist=None)
+        allowed, _reason = companion._admitted(ep)  # type: ignore[arg-type]
+        self.assertFalse(allowed)
+
+    def test_without_an_embedder_dispatch_keeps_fingerprint_recall(self) -> None:
         from backend import dispatch
 
-        claimed = SimpleNamespace(similar=[], matches=[])
-        with mock.patch.object(_host, "_attr", return_value=None):
-            dispatch._attach_similar_safely(claimed)  # must not raise
+        _host.bind(make_ctx(embed=None))
+        claimed = SimpleNamespace(similar=[], matches=[], incident=None)
+        dispatch._attach_similar_safely(claimed)  # must not raise
         self.assertEqual(claimed.similar, [])
 
 

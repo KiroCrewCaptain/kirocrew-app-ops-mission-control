@@ -442,13 +442,14 @@ class TestAMalformedActionScopeIsRefusedNotWidened(_HomeIsolated):
         assert rule is not None
         self.assertEqual(rule.actions, frozenset({"ack", "comment"}))
 
-    def test_the_route_surfaces_the_refusal_as_a_400(self):
-        """`save_rules` must not store the rule and must name the offending index, so the
-        operator fixes the typo instead of unknowingly running with more authority."""
+    def test_a_misspelled_action_in_the_owners_file_authorizes_nothing(self):
+        """The owner writes the act-rules by hand, so a typo there must drop the rule,
+        never widen it to every action."""
         from backend import rotation
+        from tests.harness import plant_ceiling
 
-        ok, code, _ = rotation.save_rules(
-            [
+        plant_ceiling(
+            rules=[
                 {
                     "source": "cloudwatch",
                     "mode": "act",
@@ -457,6 +458,4 @@ class TestAMalformedActionScopeIsRefusedNotWidened(_HomeIsolated):
                 }
             ]
         )
-        self.assertFalse(ok)
-        self.assertEqual(code, "rule_0_invalid")
         self.assertEqual(rotation.load_rules(), [])

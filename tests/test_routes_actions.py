@@ -16,7 +16,7 @@ from unittest import mock
 
 from aiohttp import web
 
-from tests.harness import mount
+from tests.harness import mount, plant_ceiling
 from backend import routes
 from tests.routes_helpers import (
     _handler_source,
@@ -156,7 +156,6 @@ class TestAnActionSchedulesItsOwnVerification(unittest.IsolatedAsyncioTestCase):
 
         from backend import (
             ledger,
-            policy_store,
             registry,
         )
         from backend.models import (
@@ -167,9 +166,9 @@ class TestAnActionSchedulesItsOwnVerification(unittest.IsolatedAsyncioTestCase):
         # A properly scoped act-rule, so the autonomy gate genuinely allows the write.
         # Seeded on the KEYSTONE floor, not in `config.json`: that file is agent-writable and
         # the read path deliberately ignores a ceiling found there (see `policy_store`).
-        policy_store.set_mode("act")
-        policy_store.set_rules(
-            [
+        plant_ceiling(
+            mode="act",
+            rules=[
                 {
                     "source": "cloudwatch",
                     "mode": "act",
@@ -1027,8 +1026,6 @@ class TestApprovedProposalSchedulesVerification(unittest.IsolatedAsyncioTestCase
         # Both halves of the ceiling: app mode `act` AND a rule matching this signal.
         from backend import (
             models,
-            policy_store,
-            rotation,
             store,
         )
         from backend.providers.base import (
@@ -1037,8 +1034,10 @@ class TestApprovedProposalSchedulesVerification(unittest.IsolatedAsyncioTestCase
 
         # Both halves of the ceiling: app mode `act` AND a rule matching this signal.
         # `checkout*`, not `*`: an all-wildcard glob is the blanket grant the gate refuses.
-        rotation.save_rules([{"source": "webhook", "mode": "act", "resource_glob": "checkout*"}])
-        policy_store.set_mode(models.MODE_ACT)
+        plant_ceiling(
+            mode=models.MODE_ACT,
+            rules=[{"source": "webhook", "mode": "act", "resource_glob": "checkout*"}],
+        )
 
         inc = store.claim(
             models.Signal.create(

@@ -14,8 +14,8 @@ straight to ``resolved`` — that would let the board assert work was done that 
 investigation ever ran. ``models.LEGAL_TRANSITIONS`` is the whole grammar and
 ``transition`` is the only door.
 
-File locking goes through ``platform_compat`` (never raw ``fcntl``) because this
-app must work on Windows, where that module does not exist.
+File locking goes through the gateway's lock (``_host.locked``, never raw ``fcntl``)
+because this app must work on Windows, where that module does not exist.
 
 See ``docs/system-specs/modules/ops-mission-control.md`` (incident store).
 """
@@ -30,7 +30,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from ._host import platform_compat
 from .models import (
     CLAIMED_BY_HEARTBEAT,
     DEFAULT_PROPOSAL_TTL_SECS,
@@ -58,7 +57,7 @@ from .models import (
     proposal_digest,
     utc_now_iso,
 )
-from ._host import app_data_dir, atomic_write
+from ._host import app_data_dir, atomic_write, locked
 
 logger = logging.getLogger(__name__)
 
@@ -129,10 +128,24 @@ def _redacted(text: str) -> str:
     return redact_tokens(core_redact(text))
 
 
+def _chmod_dir(path: Path) -> None:
+    """Hold the incidents directory to ``_DIR_MODE`` on POSIX; a no-op on Windows.
+
+    The built-in's ``platform_compat.chmod_safe``: a directory an older install created
+    wider is narrowed on every access, and a failure is a warning, never an error.
+    """
+    if os.name == "nt":
+        return
+    try:
+        os.chmod(path, _DIR_MODE)
+    except OSError:
+        logger.warning("ops-mission-control: cannot set permissions on the incidents directory")
+
+
 def incidents_dir() -> Path:
     d = app_data_dir(APP_NAME) / _INCIDENTS_DIRNAME
     d.mkdir(parents=True, exist_ok=True)
-    platform_compat.chmod_safe(d, _DIR_MODE)
+    _chmod_dir(d)
     return d
 
 
@@ -390,31 +403,24 @@ def _write_index_unlocked(index: dict[str, Incident]) -> None:
 class _IndexLock:
     """Exclusive lock around a read-modify-write of the dispatch index.
 
-    Routed through ``platform_compat.file_lock`` so the same code works on
+    Routed through the gateway's lock (``_host.locked``) so the same code works on
     Windows, where ``fcntl`` does not exist.
     """
 
     def __init__(self) -> None:
-        self._fd: int | None = None
+        self._held: Any = None
 
     def __enter__(self) -> _IndexLock:
         lock_file = incidents_dir() / _LOCK_FILENAME
-        self._fd = platform_compat.open_create_or_existing(str(lock_file), os.O_RDWR, 0o600)
-        try:
-            platform_compat.acquire_lock(self._fd, exclusive=True)
-        except OSError:
-            os.close(self._fd)
-            self._fd = None
-            raise
+        held = locked(lock_file)
+        held.__enter__()
+        self._held = held
         return self
 
     def __exit__(self, *exc: object) -> None:
-        if self._fd is not None:
-            try:
-                platform_compat.release_lock(self._fd)
-            finally:
-                os.close(self._fd)
-                self._fd = None
+        held, self._held = self._held, None
+        if held is not None:
+            held.__exit__(None, None, None)
 
 
 def read_index() -> dict[str, Incident]:

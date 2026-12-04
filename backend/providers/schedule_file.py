@@ -56,7 +56,7 @@ from typing import Any
 
 from .. import ledger, policy_store
 from .base import ShiftStatus
-from .._host import run_limited, sandboxed_spawn_argv
+from .._host import run_sandboxed
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +98,9 @@ def schedule_path() -> Path:
 def _resolve_login_sync() -> str:
     """This operator's GitHub login, from config or the local ``gh`` CLI.
 
-    Routed through ``sandboxed_spawn_argv`` + ``run_limited`` like every
-    other agent-reachable spawn in this app — the ``test/test_spawn_audit.py`` gate
-    requires that chokepoint, and a rotation check is reachable from a cron an agent
-    can trigger. Returns "" on any failure; the caller turns that into ``unknown``.
+    Routed through the gateway's sandboxed child (``backend_sdk.run_sandboxed``) like
+    every other agent-reachable spawn in this app, because a rotation check is reachable
+    from a cron an agent can trigger. Returns "" on any failure; the caller turns that into ``unknown``.
     """
     configured = str(policy_store.get(_LOGIN_KEY) or "").strip()
     if configured:
@@ -111,22 +110,19 @@ def _resolve_login_sync() -> str:
     if _login_cache is not None:
         return _login_cache
 
-    argv, env, cleanup = sandboxed_spawn_argv(["gh", "api", "user", "--jq", ".login"])
+    # A sandbox that refuses the spawn raises ``SandboxUnavailableError`` before anything
+    # runs, as the built-in's preparation did, so a transient refusal is not cached as a
+    # miss below.
     try:
-        proc = run_limited(  # noqa: S603 — fixed argv, no shell, sandbox-routed
-            argv,
+        proc = run_sandboxed(  # noqa: S603 — fixed argv, no shell, sandbox-routed
+            ["gh", "api", "user", "--jq", ".login"],
             capture_output=True,
             timeout=_GH_TIMEOUT_SECS,
-            env=env,
         )
         login = proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         logger.debug("ops-mission-control: could not resolve a GitHub login via gh", exc_info=True)
         login = ""
-    finally:
-        # A temp-profile PATH, not a callable — the same shape ledger_sync documents.
-        if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
 
     # Cache the miss too: a machine with no gh must not re-shell every tick.
     _login_cache = login

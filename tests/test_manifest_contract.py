@@ -4,7 +4,7 @@ Kiro Crew adopts a user's built-in record onto this repository in place, at a
 pinned commit, with no consent dialog, so the tree must be something it can take
 over unchanged:
 
-- the same name, version, permissions, platform and ``defaultEnabled`` as the
+- the same name, permissions, platform and ``defaultEnabled`` as the
   built-in (``tests/fixtures/builtin-app.json`` is its manifest at the Kiro Crew
   commit PORTING.md names, at the version Kiro Crew pins, which bumps the wheel
   copy to match). A widened grant would be held back or force the app off, and
@@ -186,7 +186,9 @@ class TestTheManifest(unittest.TestCase):
 
     def test_what_adoption_compares_is_the_builtins(self) -> None:
         manifest, builtin = _manifest(), _builtin()
-        for key in ("name", "version", "permissions", "dependencies", "defaultEnabled"):
+        # Not the version: the pin row carries this tree's own, and the wheel copy it
+        # replaces is deleted at that pin.
+        for key in ("name", "permissions", "dependencies", "defaultEnabled"):
             with self.subTest(field=key):
                 self.assertEqual(manifest.get(key), builtin.get(key))
         self.assertEqual(manifest["platform"], builtin["platform"])
