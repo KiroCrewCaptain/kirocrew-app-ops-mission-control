@@ -226,6 +226,7 @@ without an App Kit seam, and every remaining gap.
 | `backend/http_routes/` | The handler bodies, one module per slice |
 | `backend/models.py`, `store.py`, `ledger.py`, `dispatch.py`, `rotation.py`, `handover.py` | Signals and incidents, the claim index, the knowledge ledger, the claim cycle, autonomy and rotation, the shift digest |
 | `backend/providers/` | CloudWatch, PagerDuty, incident.io, Datadog, GitHub Issues, the signed webhook, the schedule file |
+| `backend/crons/rotation_check.py` | The `rotation-check` job as a script: one call to arm the rotation every 5 minutes, with no model turn |
 | `skills/ops-mission-control/` | The agent skill and its six SOPs, which the crons and investigations follow |
 | `ui/src/` | The dashboard page (React), built against `@kirocrew/app-sdk` |
 | `ui/i18n/` | The page's strings in every language the dashboard ships |
