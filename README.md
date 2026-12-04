@@ -141,30 +141,36 @@ to fetch what is firing right now.
 5. At the end of a shift, open **Handover**: it says what is waiting on a person,
    what is in progress, what keeps happening and which sources are blind spots.
    **Copy as text** gives you the same digest to paste anywhere.
-6. When you trust the app with more, change **Autonomy** in **Settings** from
-   **Observe** to **Propose** (it drafts the action and asks you first) or **Act**
-   (it does it, but only for alarms that match an **Act rule** you add with
-   **Grant**). Every action is recorded.
+6. When you trust the app with more, raise its **Autonomy** from **Observe** to
+   **Propose** (it drafts the action and asks you first) or **Act** (it does it,
+   but only for alarms that match an **Act rule**). The app cannot change its own
+   autonomy, so **Settings** shows it and you change it outside the app, in
+   [The autonomy ceiling](#the-autonomy-ceiling) below. Every action is recorded.
 
 ![The Handover tab: a headline saying nothing is waiting on you, two incidents in progress and autonomy is observe so nothing will be written to any provider, with Refresh and Copy as text buttons, an empty What keeps happening card and a Coverage card naming the inbound webhook as watched and the unconfigured sources as blind spots](docs/media/use-case-handover-light.png)
 
 Also in **Settings**: **Mirror incidents to Slack** posts the board to a channel
-through the Slack connection Kiro Crew already has; **Notify me on state changes**
+through the Slack connection Kiro Crew already has (the channel must be one you
+added in Kiro Crew's own **Settings > Slack**, since Kiro Crew posts nowhere else
+for an app); **Notify me on state changes**
 shows desktop notifications; **Share the knowledge ledger with my team** keeps the
 ledger in a git repository you choose; **Only the on-call instance picks up work**
 is for teams running several copies.
 
 ## Settings & data
 
-- **Where your data lives:** incidents, the knowledge ledger and the app's
-  settings are in `~/.kiro/crew/apps/ops-mission-control/data/` (under
-  `$KIROCREW_HOME` if you set it). Provider tokens are in that folder's
-  `secrets/` folder, which the agent's sandbox hides, and the autonomy settings
-  in `~/.kiro/crew/ops_mission_control_policy.json`, which the agent can never
-  change. If you used Ops Mission Control before it moved to this repository,
-  your tokens are copied over the first time the app reads them, and
-  `~/.kiro/crew/ops_mission_control_secrets.json` is kept, equal to the new
-  copy, as a backup the agent can never read.
+- **Where your data lives:** incidents, the knowledge ledger, its search index
+  and the app's settings are in `~/.kiro/crew/apps/ops-mission-control/data/`
+  (under `$KIROCREW_HOME` if you set it). Provider tokens and the settings an
+  agent must never change (the Slack channel, the ledger repository, who you are
+  on the rotation, whether this copy is the primary one) are in that folder's
+  `secrets/` folder, which the agent's sandbox hides. The autonomy ceiling is in
+  `~/.kiro/crew/ops_mission_control_policy.json`, which the agent can read but
+  never change, and which this app only reads. If you used Ops Mission Control
+  before it moved to this repository, your tokens are copied over the first time
+  the app reads them; `~/.kiro/crew/ops_mission_control_secrets.json` is left as
+  it was until you next save or remove a token, and is then deleted, so a removed
+  token leaves no copy behind.
 - **What leaves your computer:** the app talks to the alarm services you connect,
   with your tokens. The alarm text and what the agent finds go to the same AI
   model as the rest of your Kiro Crew; tokens and other credentials are removed
@@ -203,9 +209,35 @@ autonomy. Sign in as that person.
 Your Kiro Crew is missing something this version of the app needs. Update Kiro
 Crew to the latest release.
 
+**Settings says the autonomy ceiling cannot be changed from Ops Mission Control.**
+That is by design: an app may not raise its own ceiling. Change it as
+[The autonomy ceiling](#the-autonomy-ceiling) says.
+
 **I switched to Act and nothing happens.**
 **Act** needs both the mode and an **Act rule** that matches the alarm's source
-and resource. Add one under **Act rules** with **Grant**.
+and resource. Add one to the ceiling file, as below.
+
+## The autonomy ceiling
+
+The mode and the act rules are a ceiling on what the app may do to your alarm
+services, so the app never writes them and no agent can. Only you change them,
+in `~/.kiro/crew/ops_mission_control_policy.json` (under `$KIROCREW_HOME` if you
+set it), with any text editor:
+
+```json
+{
+  "mode": "act",
+  "autonomy_rules": [
+    {"source": "cloudwatch", "mode": "act", "resource_glob": "prod-orders-*"}
+  ]
+}
+```
+
+`mode` is `observe` (the default), `propose` or `act`. Each rule names a
+`source` and at least one of `resource_glob` or `label_match`; an `act` rule that
+matches everything is ignored. **Settings** shows what the file says. Ops
+Mission Control reads the file again on every decision, so a change applies at
+once.
 
 ## Development
 
@@ -215,14 +247,15 @@ same permissions, so the Kiro Crew release that adds built-in adoption can move
 an existing built-in install onto this source in place, at a pinned commit.
 Until a user's Kiro Crew does that, it keeps running its built-in copy, and
 nothing here changes what they run. [PORTING.md](PORTING.md) lists every place
-this copy differs from the built-in, every gateway function it still reaches
-without an App Kit seam, and every remaining gap.
+this copy differs from the built-in, the public surface each host reach moved
+to, and what a person loses.
 
 | Path | What it is |
 |---|---|
 | `app.json` | The manifest: crons, notification channels, permissions, the `ui` entry and the `l10n` listing copy |
 | `backend/routes.py` | The `backend.hooks.routes` entry: the route table and the composition root of the HTTP surface |
-| `backend/_host.py` | Everything the backend takes from the gateway: the App Kit seams, and the pinned table of gateway functions with no seam yet |
+| `backend/_host.py` | Everything the backend takes from the gateway: the App Kit context and the public backend SDK |
+| `backend/gateway_api.py` | The two gateway routes the app calls with its own token: the notification push and its own chat slots |
 | `backend/http_routes/` | The handler bodies, one module per slice |
 | `backend/models.py`, `store.py`, `ledger.py`, `dispatch.py`, `rotation.py`, `handover.py` | Signals and incidents, the claim index, the knowledge ledger, the claim cycle, autonomy and rotation, the shift digest |
 | `backend/providers/` | CloudWatch, PagerDuty, incident.io, Datadog, GitHub Issues, the signed webhook, the schedule file |
@@ -239,15 +272,19 @@ without an App Kit seam, and every remaining gap.
 
 ### What it needs from Kiro Crew
 
-Kiro Crew 0.13.0 or later (`minKiroCrewVersion`), for App Kit level 1: route
-records the app defines itself, the owner gate (`ctx.require_owner`), the shared
-embedder (`ctx.embed`) and the seam level (`ctx.sdk_level`), plus the level-0
-audit and scrub seams. No backend module imports `kiro_crew`. The gateway
-functions with no seam yet (the keystone token store, the sandbox for `git` and
-`gh`, the credential check before a ledger push, webhook governance, companion
-admission, the shared vector store) are resolved by name in `backend/_host.py`,
-each with a stand-in that refuses; a route that needs a missing one answers 503
-`host_unsupported`, and the app reports degraded health.
+Kiro Crew at App Kit level 27 or later for everything but Slack, and level 47
+for Slack. The app reaches Kiro Crew through two public surfaces only, both in
+`backend/_host.py`: the App Kit context its routes hook is handed (the owner
+gate, the audit and scrub seams, the shared embedder, webhook governance under
+its own name, its own cron jobs, plugin admission, the data home, its app token
+for the notification push and its own chat slots, and the Slack seam) and the
+public backend SDK, `kiro_crew.apps.backend_sdk` (the sandbox for `git` and
+`gh`, the file helpers and locks, the credential check before a ledger push and
+the hidden-character sanitizer). No backend module imports `kiro_crew`, and
+nothing reads the gateway's own state. On an older Kiro Crew each missing
+control refuses: a route that needs one answers 503 `host_unsupported`, and the
+app reports degraded health. `minKiroCrewVersion` stays 0.13.0, the first
+release whose route registry accepts this app's routes at all.
 
 ### Provider companions
 
@@ -296,8 +333,8 @@ cd ui && npm ci && npm run typecheck && npm test && npm run build
 ```
 
 Kiro Crew itself, at one pinned public commit, is a test dependency: the suite
-runs the app against the real sandbox, token store, cron service and
-notification bus. `npm run build` must leave `ui/dist/` unchanged; CI checks it.
+runs the app against the real backend SDK (its sandbox, file helpers and
+credential scan), scrubber, audit sink and plugin admission. `npm run build` must leave `ui/dist/` unchanged; CI checks it.
 
 ### Re-capture the README media
 

@@ -146,22 +146,36 @@ class TestNoTokenOfItsOwn(_HomeIsolated):
                 "Slack output must reuse Kiro Crew's client, never store its own token",
             )
 
-    def test_reads_the_client_off_gateway_state(self) -> None:
-        state = mock.Mock()
-        state.slack_client = _FakeSlack()
-        self.assertIs(slack_out.client_from_state(state), state.slack_client)
+    def test_the_client_is_the_gateways_slack_seam(self) -> None:
+        seam = _FakeSeam()
+        _bind_seam(self, seam)
+        client = slack_out.board_client()
+        assert client is not None
+        self.assertIs(client._seam, seam)
 
-    def test_no_state_means_no_client(self) -> None:
-        """A CLI/test process has no gateway; that must be a quiet no-op."""
-        self.assertIsNone(slack_out.client_from_state(None))
+    def test_no_seam_means_no_client(self) -> None:
+        """A gateway below the Slack seam's level has none; that is a quiet no-op."""
+        self.assertIsNone(slack_out.board_client())
 
-    def test_state_without_slack_means_no_client(self) -> None:
-        """Gateway up but Slack unconfigured — the common case."""
+    def test_status_names_an_unconfigured_channel(self) -> None:
+        slack_out.set_settings(enabled=True, channel_id="C0123456789")
+        _bind_seam(self, _FakeSeam(configured=set()))
+        status = slack_out.status(slack_out.board_client())
+        self.assertFalse(status["ready"])
+        self.assertFalse(status["channel_configured"])
+        self.assertIn("C0123456789", status["detail"])
+        self.assertIn("Settings > Slack", status["detail"])
 
-        class _Bare:
-            pass
+    def test_status_names_a_gateway_without_the_seam(self) -> None:
+        slack_out.set_settings(enabled=True, channel_id="C0123456789")
+        status = slack_out.status(None)
+        self.assertFalse(status["ready"])
+        self.assertIn("App Kit level", status["detail"])
 
-        self.assertIsNone(slack_out.client_from_state(_Bare()))
+    def test_status_is_ready_for_a_configured_channel(self) -> None:
+        slack_out.set_settings(enabled=True, channel_id="C0123456789")
+        _bind_seam(self, _FakeSeam(configured={"C0123456789"}))
+        self.assertTrue(slack_out.status(slack_out.board_client())["ready"])
 
 
 class TestPublish(_HomeIsolated):
@@ -458,31 +472,68 @@ class TestBlockShape(_HomeIsolated):
         self.assertIn("https://example.com/alarm", rendered)
 
 
-class _FakeState:
-    """The slice of DashboardState the reply link touches."""
+class _FakeSeam:
+    """``ctx.slack`` as the gateway shapes it: it refuses what ruling D7 refuses."""
 
-    def __init__(self, *, slots: set[str] | None = None, raises: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        configured: set[str] | None = None,
+        own_slots: set[str] | None = None,
+        raises: Exception | None = None,
+        connected: bool = True,
+    ) -> None:
+        self.configured = configured if configured is not None else {"C0123456789"}
+        self.own_slots = own_slots if own_slots is not None else set()
         self.links: list[tuple[str, str, str]] = []
-        self._slots = slots if slots is not None else set()
+        self.posted: list[tuple[str, str]] = []
         self._raises = raises
+        self._connected = connected
 
-    def get_slot(self, name: str) -> object | None:
-        return object() if name in self._slots else None
+    def available(self) -> bool:
+        return self._connected
 
-    def link_slack(self, slot_name: str, thread_ts: str, channel_id: str) -> None:
-        if self._raises:
-            raise RuntimeError("host refused")
-        self.links.append((slot_name, thread_ts, channel_id))
+    def allows_channel(self, channel: str) -> bool:
+        return channel in self.configured
+
+    async def post(self, channel: str, text: str, *, blocks=None, thread_ts=None) -> str:
+        self.posted.append((channel, text))
+        return "171000.5"
+
+    async def update(self, channel: str, ts: str, *, text: str, blocks=None) -> None:
+        return None
+
+    async def link_thread(self, slot_key: str, channel: str, thread_ts: str) -> None:
+        if self._raises is not None:
+            raise self._raises
+        if slot_key not in self.own_slots:
+            raise PermissionError("not_own_slot")
+        self.links.append((slot_key, thread_ts, channel))
+
+
+def _bind_seam(test: unittest.TestCase, seam: Any) -> None:
+    from backend import _host
+
+    ctx = _host.context()
+    previous = getattr(ctx, "slack", None)
+    previous_level = getattr(ctx, "sdk_level", 0)
+    ctx.slack = seam
+    ctx.sdk_level = max(previous_level, _host.SLACK_SDK_LEVEL)
+
+    def _restore() -> None:
+        ctx.slack = previous
+        ctx.sdk_level = previous_level
+
+    test.addCleanup(_restore)
 
 
 class TestBoardThreadIsReplyable(_HomeIsolated):
     """A reply into the board thread must reach the investigation.
 
-    The app recorded ``slack_thread_ts`` on its own incident record only. Inbound Slack
-    routing resolves a thread through the HOST's session map, which nothing here
-    populated — so a reply resolved to no session and was dropped **silently**, with no
-    error and no ephemeral, while the store listing advertised replyable threads. A
-    silent drop on the operator's most natural action is worse than having no Slack.
+    Inbound Slack routing resolves a thread through the host's session map, which only a
+    link populates. ``ctx.slack.link_thread`` makes it, and the gateway refuses a slot
+    this app does not own (ruling D7), so the route reports honestly whether a reply will
+    land.
     """
 
     def setUp(self) -> None:
@@ -491,6 +542,7 @@ class TestBoardThreadIsReplyable(_HomeIsolated):
         claimed = store.claim(_signal(), operating_mode="observe")
         assert claimed is not None
         self.incident = claimed
+        self.slot = f"ops-mission-control-{self.incident.incident_id}"
 
     def _with_ts(self, slot_key: str = "") -> Incident:
         updates: dict[str, Any] = {"slack_thread_ts": "171000.5"}
@@ -498,52 +550,45 @@ class TestBoardThreadIsReplyable(_HomeIsolated):
             updates["slot_key"] = slot_key
         return store.update_fields(self.incident.incident_id, **updates)
 
-    def test_the_thread_is_registered_against_the_incidents_slot(self) -> None:
-        slot = f"ops-mission-control-{self.incident.incident_id}"
-        state = _FakeState(slots={slot})
-        self.assertTrue(slack_out.link_thread_to_investigation(self._with_ts(), state))
-        self.assertEqual(state.links, [(slot, "171000.5", "C0123456789")])
+    async def test_the_thread_is_registered_against_the_incidents_slot(self) -> None:
+        seam = _FakeSeam(own_slots={self.slot})
+        _bind_seam(self, seam)
+        self.assertTrue(await slack_out.link_thread_to_investigation(self._with_ts()))
+        self.assertEqual(seam.links, [(self.slot, "171000.5", "C0123456789")])
 
-    def test_an_explicit_slot_key_is_honoured_over_the_convention(self) -> None:
-        state = _FakeState(slots={"custom-slot"})
+    async def test_an_explicit_slot_key_is_honoured_over_the_convention(self) -> None:
+        seam = _FakeSeam(own_slots={"custom-slot"})
+        _bind_seam(self, seam)
         incident = self._with_ts(slot_key="custom-slot")
-        self.assertTrue(slack_out.link_thread_to_investigation(incident, state))
-        self.assertEqual(state.links[0][0], "custom-slot")
+        self.assertTrue(await slack_out.link_thread_to_investigation(incident))
+        self.assertEqual(seam.links[0][0], "custom-slot")
 
-    def test_no_thread_yet_is_not_a_link(self) -> None:
-        """Nothing to register before the board message exists."""
-        state = _FakeState(slots={f"ops-mission-control-{self.incident.incident_id}"})
-        self.assertFalse(slack_out.link_thread_to_investigation(self.incident, state))
-        self.assertEqual(state.links, [])
+    async def test_no_thread_yet_is_not_a_link(self) -> None:
+        seam = _FakeSeam(own_slots={self.slot})
+        _bind_seam(self, seam)
+        self.assertFalse(await slack_out.link_thread_to_investigation(self.incident))
+        self.assertEqual(seam.links, [])
 
-    def test_a_missing_slot_reports_honestly_rather_than_claiming_success(self) -> None:
-        """The slot is created after the claim, so an early call legitimately misses.
+    async def test_a_slot_this_app_does_not_own_is_reported_honestly(self) -> None:
+        """An investigation slot an agent created is not this app's: the gateway refuses."""
+        seam = _FakeSeam(own_slots=set())
+        _bind_seam(self, seam)
+        self.assertFalse(await slack_out.link_thread_to_investigation(self._with_ts()))
+        self.assertEqual(seam.links, [])
 
-        It must return False rather than True: the caller reports this to the agent as
-        ``slack_thread_replyable``, and a false positive would tell an operator their
-        reply will land when it will not.
-        """
-        state = _FakeState(slots=set())
-        self.assertFalse(slack_out.link_thread_to_investigation(self._with_ts(), state))
-        self.assertEqual(state.links, [])
+    async def test_a_gateway_without_the_seam_is_a_no_op(self) -> None:
+        self.assertFalse(await slack_out.link_thread_to_investigation(self._with_ts()))
 
-    def test_a_host_without_the_method_is_a_no_op(self) -> None:
-        self.assertFalse(slack_out.link_thread_to_investigation(self._with_ts(), object()))
+    async def test_a_host_failure_is_never_fatal(self) -> None:
+        _bind_seam(self, _FakeSeam(own_slots={self.slot}, raises=RuntimeError("host refused")))
+        self.assertFalse(await slack_out.link_thread_to_investigation(self._with_ts()))
 
-    def test_no_state_is_a_no_op(self) -> None:
-        self.assertFalse(slack_out.link_thread_to_investigation(self._with_ts(), None))
-
-    def test_a_host_failure_is_never_fatal(self) -> None:
-        """Same posture as every other send here: Slack trouble cannot break dispatch."""
-        slot = f"ops-mission-control-{self.incident.incident_id}"
-        state = _FakeState(slots={slot}, raises=True)
-        self.assertFalse(slack_out.link_thread_to_investigation(self._with_ts(), state))
-
-    def test_linking_is_skipped_when_slack_output_is_off(self) -> None:
+    async def test_linking_is_skipped_when_slack_output_is_off(self) -> None:
         slack_out.set_settings(enabled=False)
-        slot = f"ops-mission-control-{self.incident.incident_id}"
-        state = _FakeState(slots={slot})
-        self.assertFalse(slack_out.link_thread_to_investigation(self._with_ts(), state))
+        seam = _FakeSeam(own_slots={self.slot})
+        _bind_seam(self, seam)
+        self.assertFalse(await slack_out.link_thread_to_investigation(self._with_ts()))
+        self.assertEqual(seam.links, [])
 
 
 if __name__ == "__main__":

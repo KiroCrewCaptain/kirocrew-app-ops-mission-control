@@ -45,6 +45,7 @@ class FakeCtx:
     embed: Any = None
     cron: Any = None
     slack: Any = None
+    webhook_source: Any = None
     http_app: Any = None
     health: FakeHealth = field(default_factory=FakeHealth)
     fixed_data_dir: Path | None = None
@@ -96,11 +97,14 @@ def make_ctx(**overrides: Any) -> FakeCtx:
     from kiro_crew.apps.audit_sdk import AuditSDK
     from kiro_crew.apps.embed_sdk import EmbedSDK
     from kiro_crew.apps.scrub_sdk import ScrubSDK
+    from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
 
     values: dict[str, Any] = {
         "scrub": ScrubSDK(),
         "audit": AuditSDK(APP_NAME),
         "embed": EmbedSDK(),
+        # The manifest declares permissions.webhookSource, so the gateway builds this.
+        "webhook_source": WebhookSourceSDK(APP_NAME),
     }
     values.update(overrides)
     return FakeCtx(**values)

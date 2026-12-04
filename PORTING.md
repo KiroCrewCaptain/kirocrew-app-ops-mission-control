@@ -74,8 +74,8 @@ never a change here, and no Kiro Crew API was invented for this port.
 | `require_owner_dashboard_request(request, "ops_mission_control.<op>")` (`http_routes/configuration.py:38`, `:126`, `:289`, `:729`, `:800`) | `ctx.require_owner(request, "<op>")` (`_host.require_owner`) | The level-1 owner gate. The host prefixes the app's own name, so a denial is audited as `ops-mission-control.put_secret` (was `ops_mission_control.put_secret`). A gateway without the seam refuses every dashboard caller of the four owner-only writes, the owner included. |
 | `sel().log_api_access(caller=..., operation=..., ...)` (14 call sites: `secrets.py:49`, `dispatch.py:64`, `rotation.py:47`, `ledger_sync.py:61`, `ledger_index.py:48`, `companion.py:67`, `routes.py:158`) | `ctx.audit.record(operation, outcome, resources=, error=)` through the same call shape (`_host.sel`) | The level-0 audit seam. Rows now read caller `app:ops-mission-control` and operation `ops-mission-control.<verb>`; the built-in wrote `core:ops-mission-control` / `ops-mission-control` and a bare verb. No audit seam is a logged warning. |
 | `platform.context.redact_via_context` (`routes.py:157`, `store.py:128`, `slack_out.py:76`, `notify_out.py:229`, `registry.py:420`, `dispatch.py:999`, `providers/github_issues.py:41`) | `ctx.scrub.outbound(text).text` (`_host.redact_via_context`), still followed by the app's own `redact_tokens` | The level-0 scrub seam: the baseline credential and URL passes, then the same active-policy pass the built-in called. It removes at least what the built-in removed. No scrubber, or one that returns no text: every non-empty string becomes `[REDACTED]`. A host whose companion failed to compose still raises, so nothing is published. |
-| `embeddings.make_sync_embed_fn()` bound as the vector store's `embed_fn` (`dispatch.py:238-253`) | `ctx.embed.embed_sync` (`_host.embed_fn`) | The level-1 embed seam, the same shared embedder the host's memory uses. No seam: the store has no embedder and recall stays on fingerprints and keywords, the built-in's documented fallback. The deadline and priority the built-in set around the query embed are still set (gap 9). |
-| `apps.manager.app_data_dir(APP_NAME)` (`store.py:61`, `ledger.py:46`, `ledger_index.py:46`, `providers/__init__.py:22`) | `ctx.data_dir` (`_host.app_data_dir`), created owner-only | The same directory (`<data home>/apps/<name>/data`). Before a context is bound (only in a test), the host's own helper; neither: refused. |
+| `embeddings.make_sync_embed_fn()` bound as the vector store's `embed_fn` (`dispatch.py:238-253`) | `ctx.embed.embed_sync` (`_host.embedder`), filling this app's own ledger index | The level-1 embed seam, the same shared embedder the host's memory uses (ruling D6: the index is the app's, not Crew's memory). No seam: rows stay keyword-only and recall falls back to fingerprints and keywords, the built-in's documented fallback. |
+| `apps.manager.app_data_dir(APP_NAME)` (`store.py:61`, `ledger.py:46`, `ledger_index.py:46`, `providers/__init__.py:22`) | `ctx.data_dir` (`_host.app_data_dir`), created owner-only | The same directory (`<data home>/apps/<name>/data`). Without a bound context: refused. |
 | `apps.manager.get_app_manifest(APP_NAME)` for the notification channels (`notify_out.py:77`, `:156`) | This copy's own `app.json` (`_host.own_manifest`) | The installed tree is the manifest the gateway parsed. An omitted `defaultPriority` reads as the parser's own default, `"default"` (`tests/test_notify_out.py` checks against the host parser). |
 | Notification deep link `/ops-mission-control` (`notify_out.py:101`) | `/apps/ops-mission-control` | The installed page's AppHost route. The built-in route exists only for the compiled page (or, after adoption, as the pin's legacy nav alias). |
 | `imessage.plaintext._grapheme_boundary` (private, `notify_out.py:78`) | `backend/_text.py`, the same function | Pure: it only picks where a clip may cut. |
@@ -87,51 +87,81 @@ never a change here, and no Kiro Crew API was invented for this port.
 | App Store copy keys in the dashboard catalogs (`website/src/components/appstore/appManifest.ts:304-318`) | `l10n` block in `app.json` for the 11 non-English locales | The listing copy travels with the app. It is the `apps.opsMissionControl.manifest` subtree of `ui/i18n/<locale>.json`, kept equal by a test. |
 | No `license`, no `minKiroCrewVersion` | `"license": "Apache-2.0"`, `"minKiroCrewVersion": "0.13.0"` | The repository's licence. 0.13.0 is the first release line with App Kit level 1 (structural route records, `ctx.require_owner`, `ctx.embed`, `APP_SDK_LEVEL = 1`); a 0.12 route registry skips every record that is not its own `AppRoute`, so every route would answer 404 there. |
 | The core MCP tool `ops_mission_control_api` (`mcp_tools/apps.py:117-146`, `:660-707`), its allowlist and query rule (`validation_parts/app_schemas.py:38-90`) and its channel deny of `POST /rotation/arm` (`channel.py:126-145`, enforced in `mcp_core_parts/governance.py`) | `app.json` `agentTools` declares the same tool (name, title, description, argument names, enums, `maxLength` 512 and 32,768, `maxResultChars` 60,000), and `POST /agent-tools` (`backend/http_routes/agent_tool.py`) serves it: the allowlist, the query rule, GET-only query and POST-only body, the JSON-object body walked through the host's hidden-character sanitizer then the redaction pass (`routes._scrub_inbound`), the hold of `POST /rotation/arm` for a caller whose forwarded `X-Session-Key` is a `channel:` key (403 `channel_agent_refused`, audited), then the route's own served handler over an `AgentCall` view of the request | App Kit seam level 2 (KiroCrew #32660). On a Kiro Crew that still ships the core tool, the core keeps the name and serves every call (a declared name a core tool has is never the app's), so nothing changes for an agent; on one whose wheel copy serves it on the same seam, the declared tool is every agent's. `tests/test_agent_tool_route.py` pins parity with whichever the host ships and drives a validated call through the host's own `/api/app-tools/call` handler and `RouteRegistry`. See gap 2 for what Kiro Crew still has to change |
-| Provider tokens in `<data home>/ops_mission_control_secrets.json`, published through the host's auth-store staging (`secrets.py:47-48`) | `<data dir>/secrets/secrets.json`, declared `"credentialMasks": ["secrets/"]`, written beside itself inside the masked directory; the built-in's file carried over once and kept equal as the backup | The owner ruling on kirodotdev/KiroCrew#26967 (2026-11-13, item 2) moves the store into the app's own data directory under `credentialMasks`, so no core row has to name it once the built-in is gone (gap 1) |
+| Provider tokens in `<data home>/ops_mission_control_secrets.json`, published through the host's auth-store staging (`secrets.py:47-48`) | `<data dir>/secrets/secrets.json`, declared `"credentialMasks": ["secrets/"]`, written beside itself inside the masked directory; the built-in's file carried over once and removed on the first change | The owner ruling on kirodotdev/KiroCrew#26967 (2026-11-13, item 2) moves the store into the app's own data directory under `credentialMasks`, so no core row has to name it once the built-in is gone (gap 1); ruling D11 gives the app no staged publish onto a data-home leaf, so the old file is removed rather than rewritten |
 | A refused host function surfaced as aiohttp's 500 | `503 {"code": "host_unsupported"}` from the record adapter | A route that reaches a missing host function is refused by its stand-in before any write; the page and the agent can tell that from a crash. |
 
-## Host functions with no App Kit seam: resolved from the gateway, fail closed
+## Every host surface is public (0.2.0)
 
-Nothing in `backend/` but `_host.py` names `kiro_crew`, and `_host.py` has no
-`import kiro_crew` statement: each name in `_host.HOST_FUNCTIONS` is resolved
-through `importlib` when the hook module loads (the vector-store names at call
-time), each with a stand-in for a gateway that lacks it, and **every stand-in
-refuses**. `tests/test_no_host_imports.py` pins the table and checks every
-name exists on the pinned Kiro Crew; `tests/test_host_stand_ins.py` takes each
-one away. `register_routes` reports any missing name through `ctx.health`.
+Nothing in `backend/` but `_host.py` names `kiro_crew`, and `_host.py` names one host
+module, the public backend SDK `kiro_crew.apps.backend_sdk`, looked up by name. Every
+other host reach is a member of the App Kit context the routes hook is handed. An SDK
+older than App Kit level 27, or a context without a seam, counts as providing none of
+it, and every stand-in refuses. `tests/test_no_host_imports.py` pins all of this, each
+SDK name with the level that published it, and that nothing reads the gateway's
+dashboard state or Application; `tests/test_host_stand_ins.py` takes each one away.
 
-| Name | Built-in use | Without it | Seam Kiro Crew needs |
-|---|---|---|---|
-| `kiro_crew.config.loader.config_dir`, `kiro_crew.hidden_leaf_staging.publish_through_auth_store_staging` | the keystone provider-secret store and the autonomy ceiling (`secrets.py:47-48`, `policy_store.py:34-35`) | no secret is read or written and no ceiling is read: those routes answer 503 `host_unsupported` | an app-scoped keystone store on the context: write-only through the owner gate, readable only by the app's in-gateway code, hidden (secrets) or read-only (ceiling) to every agent sandbox, declared by the manifest rather than named in core (gap 1) |
-| `kiro_crew.sandbox.{SandboxUnavailableError, create_subprocess_limited, sandboxed_spawn_argv, sandboxed_spawn_argv_async, run_limited}` | every `git` child of the ledger sync, the `gh` CLI of the GitHub Issues adapter and the schedule-file login probe (`ledger_sync.py:55-60`, `providers/github_issues.py:43`, `providers/schedule_file.py:59`) | no subprocess: the stand-ins raise the class the app already catches, so sync reports itself unavailable and the adapter is not configured | an app-scoped sandboxed subprocess on the context (`ctx.subprocess.spawn(argv, env=..., mode=...)`) |
-| `kiro_crew.platform_compat.{acquire_lock, release_lock, file_lock, open_create_or_existing, chmod_safe, kill_and_reap}` | the cross-process locks and owner-only creates of every store (`store.py:33`, `ledger.py:38`, `secrets.py:45`, `policy_store.py:32`, `providers/__init__.py:20`), the `gh` child reaper (`providers/github_issues.py:42`) | no locked write and no child | none beyond a stable name: the App Kit already names `platform_compat` as the module apps route platform decisions through; listed so the table is complete |
-| `kiro_crew.atomic_write.atomic_write`, `kiro_crew.owner_only_files.{ensure_directory, owner_only_opener_for}` | every store write and the owner-only data directory (`store.py:62`, `ledger.py:47-48`, `ledger_index.py:47`, `providers/__init__.py:23`) | no write | a public file helper in the SDK (atomic owner-only publish, owner-only directory) |
-| `kiro_crew.security.iter_credential_matches` | the credential scan of the ledger before a push to the team remote (`ledger_sync.py:641`; the built-in moved from `get_credential_patterns` to this linear scan in KiroCrew #31445) | no push | a findings call on the scrub seam (`ctx.scrub.findings(text)`: what would be removed, without the text) |
-| `kiro_crew.validation.sanitize_json_values` | the hidden-character pass over the decoded `body_json` of an agent tool call, before the redaction pass (the core tool's `mcp_tools/apps.py:685`) | an agent call with a body answers 503 `host_unsupported`; nothing is dispatched | the hidden-character sanitizer on the scrub seam (`ctx.scrub.sanitize(value)`) |
-| `kiro_crew.webhook_sources.source_refusal` | the `webhooks` governance scope asked before a signed delivery is verified, on a gateway without `ctx.webhook_source` (`providers/webhook.py`, `enqueue`) | every delivery is refused ("webhooks governance unavailable ... (fail-closed)"); the source id is the app's own name, the same string | `ctx.webhook_source` (App Kit level 7), asked first; this row stays only for gateways below it (gap 4) |
-| `kiro_crew.platform.admission.{evaluate_admission, load_admission_policy, seed_default_policy}` | signed admission of a provider companion package (`companion.py:62-66`) | no companion is loaded | admission of an app's own entry-point group on the context |
-| `kiro_crew.apps.manager.is_app_enabled` | the notification push gate (`notify_out.py:77`, `:292`) | no notification | none once every push comes from a served route (they all do here); an `enabled` read on the context otherwise |
-| `kiro_crew.notifications.bus.{NotificationPayload, NotificationValidationError}` | the in-process push onto the local notification bus (`notify_out.py:79`) | no notification | an app-scoped notification producer on the context over the manifest's declared channels (gap 3) |
-| `kiro_crew.cron.CronStoreUnreadable` | the refusal a broken cron store raises during a rotation arm (`http_routes/configuration.py:37`) | never raised (no cron service is reached without the gateway state) | part of the cron seam in gap 3 |
-| `kiro_crew.vector_memory.VectorMemoryStore`, `kiro_crew.config.loader.KiroCrewConfig`, `kiro_crew.config.memory_sections.memory_writes_off_key`, `kiro_crew.memory_provider.resolver.{builtin_writes_allowed, note_skip}`, `kiro_crew.embeddings.{PRIORITY_INTERACTIVE, EmbeddingWork, embedding_work}` | the ledger's projection into the host's memory store and semantic recall at dispatch (`dispatch.py:237-244`, `routes.py:235-237`), and the projection's skip while a memory provider replaces Crew's memory (`ledger_index.import_pending`, since KiroCrew #37218) | no semantic recall and no indexing; fingerprint matches and hygiene run as before (the built-in's documented "no store" state) | an app-scoped vector index on the context (gap 9) |
+| 0.1.2 (private, looked up by name) | 0.2.0 (public) |
+|---|---|
+| `platform_compat.acquire_lock`, `release_lock`, `open_create_or_existing` (five lock classes) | `backend_sdk.open_lock_file` (22) and `backend_sdk.file_lock` (7), in `_host.locked` |
+| `platform_compat.chmod_safe` (the incidents directory) | a POSIX `os.chmod` in `store.py`; nothing to ask the host |
+| `platform_compat.kill_and_reap`, `sandbox.create_subprocess_limited`, `sandboxed_spawn_argv`, `sandboxed_spawn_argv_async`, `run_limited`, `SandboxUnavailableError` | `backend_sdk.run_sandboxed_async` / `run_sandboxed` at the `standard` tier, which reap the child's tree past the timeout, and `backend_sdk.SandboxUnavailableError` (7) |
+| `atomic_write.atomic_write`, `owner_only_files.ensure_directory`, `owner_only_opener_for` | `backend_sdk.atomic_write`, `ensure_owner_only_dir` (7), `owner_only_opener_for` (22) |
+| `config.loader.config_dir`, `apps.manager.app_data_dir` | `ctx.data_home` (26) and `ctx.data_dir`; no fallback before a context is bound |
+| `hidden_leaf_staging.publish_through_auth_store_staging` | none: ruling D11 (below). The ceiling is read, never written; the data-home secret backup is removed on the first change instead of rewritten |
+| `security.iter_credential_matches` | `backend_sdk.iter_credential_matches` (17) |
+| `validation.sanitize_json_values` | `backend_sdk.sanitize_json_values` (22) |
+| `webhook_sources.source_refusal` | `ctx.webhook_source` (7) only; without it every delivery is refused |
+| `platform.admission.evaluate_admission`, `load_admission_policy`, `seed_default_policy` | `ctx.entry_point_admission` (26): read-only, fail-closed, audited by the gateway; seeding stays the gateway's first-run job |
+| `apps.manager.is_app_enabled` | none: the push endpoint refuses a disabled app itself |
+| `notifications.bus.NotificationPayload`, `NotificationValidationError`, `state.notification_bus`, `state.notification_rate_limiter` | `POST /api/notifications/push` with `ctx.app_token()` (5), which every app may call: the gateway names the source, refuses an undeclared channel and a disabled app, and rate-limits (`backend/gateway_api.py`) |
+| `cron.CronStoreUnreadable`, `state.crons` | `ctx.cron` (`list_jobs_async`, `raise_if_store_unreadable`, `set_enabled_async`, 27), this app's own jobs only, and `backend_sdk.CronStoreUnreadable` (27) |
+| `vector_memory.VectorMemoryStore`, `config.loader.KiroCrewConfig`, `config.memory_sections.memory_writes_off_key`, `memory_provider.resolver`, `embeddings.*` | this app's own index, `<data dir>/ledger_index.json`, embedded with `ctx.embed` (ruling D6, below) |
+| `state.get_slot` | `GET /api/chat/slots` with the app token (`/api/chat` is declared): the gateway lists only the slots this app owns |
+| `state.slack_client`, `state.link_slack` | `ctx.slack` (`permissions.slack`, level 47, ruling D7, below) |
 
-## The gateway's dashboard state, read as the built-in read it
+### The three rulings this release builds (kirodotdev/KiroCrew#26967)
 
-These come off `request.app["state"]` (the gateway's own application, which
-the registry hands every route), each feature-detected where it is read, as in
-the built-in. None is an App Kit seam (gap 3).
+- **D6 = A, the ledger index is this app's own.** The built-in projected the ledger
+  into Crew's shared episodic memory. The index now lives in this app's data
+  directory and is embedded with the gateway's shared embedder, so the vectors match
+  what the host's memory uses and nothing new is reached. A row waiting for its
+  vector is still found by keyword.
+- **D7 = A, Slack through a declared, scoped seam.** `ctx.slack` posts and edits only
+  in a channel the owner configured in Kiro Crew's own Slack settings, edits only a
+  message this app posted, and links a thread only to a slot this app owns. The
+  manifest declares `permissions.slack`, shown at install, as the built-in copy now
+  does. Below level 47 Slack is unavailable and Settings says why.
+- **D11 = A, no write path to the autonomy ceiling.** `mode` and `autonomy_rules`
+  stay in `<data home>/ops_mission_control_policy.json`, which Kiro Crew keeps a
+  READONLY leaf; this app reads it on every decision and never writes it, and
+  `PUT /settings` refuses a request naming either with `403
+  autonomy_ceiling_read_only`, changing nothing. The other operator-only values
+  (the Slack channel and switch, the ledger remote and switch, the rotation
+  identities, strict gating, the primary flag) move to
+  `<data dir>/secrets/operator.json`, inside the `credentialMasks` directory, which
+  every agent sandbox hides and the agent's file tools refuse; a value not there yet
+  is read from the ceiling file, where the built-in wrote it.
 
-| State | Built-in use | Without it |
-|---|---|---|
-| `state.get_slot` | an incident's live slot status on the board (`http_routes/board.py:74-75`), and the Slack thread link (`slack_out.py:370`) | the board shows no slot state; no reply link |
-| `state.slack_client` | posting and updating the incident board in Slack over the connection Kiro Crew already has (`slack_out.py:147`, `http_routes/_shared.py:148`) | Settings says Slack is unavailable; nothing is posted |
-| `state.link_slack` | registering an incident's Slack thread with the session map, so a reply steers the investigation (`slack_out.py:365`, `http_routes/lifecycle.py:133-141`) | `slack_thread_replyable: false`, as the route already reports |
-| `state.notification_bus`, `state.notification_rate_limiter` | the local notification channels (`notify_out.py:140`, `:334`) | `notify` status says no bus; nothing is pushed |
-| `state.crons` | `POST /rotation/arm` arms and disarms this app's crons (`http_routes/configuration.py:843-844`) | 503 `cron_service_unavailable`, as before |
+## What a person loses, and why
+
+- **The autonomy ceiling is not editable in the app** (D11). The owner changes it in
+  the ceiling file by hand (README, "The autonomy ceiling"). No Kiro Crew page edits
+  it yet.
+- **A ledger lesson no longer comes up in an ordinary chat's memory recall** (D6), only
+  in this app's investigation briefs. The rows the built-in wrote into Crew's memory
+  stay there; this app never touches Crew's memory.
+- **Slack needs the channel in Kiro Crew's own Slack settings, and App Kit level 47**
+  (D7). Until the owner adds it there, the board is not posted and Settings names the
+  channel to add. A board thread is linked for replies only to a slot this app owns,
+  so the thread of an investigation slot an agent created is not linked
+  (`slack_thread_replyable: false`), and the board reads live state only for this
+  app's own slots.
+- **The data-home token backup is removed on the first change**, not kept equal: a
+  downgrade to the built-in after that change finds no tokens and asks for them.
 
 ## Remaining gaps
 
-1. **Core names the app's policy ceiling; the token store has moved.** The provider
+1. **Core names the app's policy ceiling and the old token store.** The provider
    tokens live in `<data dir>/secrets/secrets.json`, and `app.json` declares
    `"credentialMasks": ["secrets/"]` (KiroCrew #32652, and #36346 for a directory entry,
    App Kit level 8), so every agent sandbox hides the whole directory, including the temp
@@ -139,9 +169,8 @@ the built-in. None is an App Kit seam (gap 3).
    built-in kept them at `<data home>/ops_mission_control_secrets.json`, so the first
    access with no store in the data directory copies that file's bytes there, under the
    store's lock (`backend/secrets.py`, `tests/test_secret_store_location.py`). The
-   data-home file is kept: it is the backup a one-release downgrade reads, and every
-   save and revoke rewrites it to the store's content while it exists, so a revoked
-   token leaves no copy on disk. It is never created. Kiro Crew keeps masking that name
+   data-home file is left as it was until the first save or revoke, which removes it,
+   so a revoked token leaves no copy on disk. It is never created or rewritten. Kiro Crew keeps masking that name
    (`sandbox_leaves.py`, `security/paths_lists.py`, `sandbox_aliases.py`), which it
    must do while the backup can be on disk (KiroCrew #32681 keeps it as a retired leaf).
    From App Kit level 10 (kirodotdev/KiroCrew#37459) Kiro Crew's agent file-tool gate
@@ -151,7 +180,8 @@ the built-in. None is an App Kit seam (gap 3).
    10. Below it the store is fenced by the sandbox mask alone, as every installed app's
    credential file was. The autonomy ceiling stays
    at `ops_mission_control_policy.json`: it is a READONLY leaf (the agent may read it,
-   never write it), which a mask does not express, so it needs its own seam.
+   never write it), which a mask does not express. Ruling D11 gives the app no write
+   path to it, so this app only reads it and Kiro Crew keeps the leaf's rows.
 2. **The agent's API tool: the core rows are gone, one question stays.** This copy
    declares `ops_mission_control_api` in `agentTools` and serves it at
    `POST /agent-tools` with the allowlist and the channel-agent hold. KiroCrew #33542 put
@@ -173,14 +203,8 @@ the built-in. None is an App Kit seam (gap 3).
      per-operation channel-agent deny, would make it one.
    - the tool's title row in `data/mcp_tool_titles.json` stays until the app leaves
      (a remote session's whole-server grant is expanded from it).
-3. **Dashboard internals.** The five state objects above (chat slot status, the
-   Slack client and session linker, the notification bus and limiter, the cron
-   service with its unreadable-store refusal) have no seam. Generic seams would
-   be: a read-only status of the app's own slots, a host Slack connection client
-   scoped to the app with a thread-to-slot link, an app notification producer
-   over its declared channels, and `ctx.cron` with an async listing of the app's
-   own jobs and the store-unreadable refusal (its current synchronous listing
-   refuses on the event loop and has no such refusal).
+3. **Dashboard internals (closed in 0.2.0).** Every state object the built-in read
+   off `request.app["state"]` has a public replacement (above).
 4. **Webhook source (closed by KiroCrew #36359).** `app.json` declares
    `permissions.webhookSource`, so a Kiro Crew at App Kit level 7 or above governs the
    ingress under the app's name through `ctx.webhook_source` (KiroCrew
@@ -206,10 +230,8 @@ the built-in. None is an App Kit seam (gap 3).
    `app:ops-mission-control` and their operation gains the app prefix
    (`ops-mission-control.secret_put`). A SEL query or alert keyed on the old
    caller needs the new one.
-9. **Vector index.** The ledger's semantic recall writes into the host's memory
-   store through `VectorMemoryStore`, a private class. The embedder is the
-   level-1 `ctx.embed`, but the store, its write gate and the deadline-bounded
-   query embed are private; an app-scoped vector index seam would remove them.
+9. **Vector index (closed in 0.2.0, ruling D6).** The index is this app's own over
+   `ctx.embed`; nothing private is reached.
 10. **Styles.** The page keeps the built-in's Tailwind utility class strings and
     reads the dashboard's CSS custom properties. They render because the
     dashboard's stylesheet carries them while the compiled built-in ships.

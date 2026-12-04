@@ -67,37 +67,31 @@ def _find_signal(reg: Any, source_id: str) -> Any:
     return next((s for s in reg.signal_sources() if s.id == source_id), None)
 
 
-def _allow(_ep: Any, _policy: Any) -> Any:
-    return mock.Mock(allowed=True, reason="allowlisted")
+def _allow(_ep: Any) -> Any:
+    return mock.Mock(admitted=True, reason="allowlisted")
 
 
-def _deny(_ep: Any, _policy: Any) -> Any:
-    return mock.Mock(allowed=False, reason="not in fleet allowlist")
+def _deny(_ep: Any) -> Any:
+    return mock.Mock(admitted=False, reason="not in fleet allowlist")
 
 
 class _AdmissionPatch:
-    """Patch the platform admission functions AT THEIR USE SITE in companion.py.
+    """Stand the gateway's ``ctx.entry_point_admission`` in with *evaluator*.
 
-    `companion` imports these at module scope, so it binds its own names
-    (`companion.evaluate_admission`, …); patching the source module
-    `kiro_crew.platform.admission` would not affect the already-bound references. Patch where
-    the name is looked up, which is the module doing the calling.
+    The answer is the gateway's (``EntryPointAdmission``: ``admitted`` and ``reason``); the
+    companion module asks it through ``_host.entry_point_admission`` on every candidate.
     """
 
     def __init__(self, evaluator: Any) -> None:
-        self._patches = [
-            mock.patch.object(companion, "evaluate_admission", evaluator),
-            mock.patch.object(companion, "load_admission_policy", lambda: mock.Mock()),
-            mock.patch.object(companion, "seed_default_policy", lambda: True),
-        ]
+        from backend import _host
+
+        self._patch = mock.patch.object(_host.context(), "entry_point_admission", evaluator)
 
     def __enter__(self) -> None:
-        for p in self._patches:
-            p.start()
+        self._patch.start()
 
     def __exit__(self, *exc: object) -> None:
-        for p in self._patches:
-            p.stop()
+        self._patch.stop()
 
 
 class TestAdmissionGate(unittest.TestCase):
@@ -130,7 +124,7 @@ class TestAdmissionGate(unittest.TestCase):
     def test_broken_evaluator_denies(self) -> None:
         """A gate that errors must not admit. This is the one fail-CLOSED path."""
 
-        def explode(_ep: Any, _policy: Any) -> Any:
+        def explode(_ep: Any) -> Any:
             raise RuntimeError("policy file corrupt")
 
         ep = _FakeEP("x", loaded=lambda reg: None)
