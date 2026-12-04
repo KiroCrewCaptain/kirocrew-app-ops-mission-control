@@ -6,9 +6,9 @@ state, so anyone could read the room's health without opening a tool. That is wh
 this reproduces.
 
 **No new credential.** This deliberately does NOT add a bot token to the app's secret
-store. Kiro Crew already holds one for its Slack gateway, and ``ctx.slack`` (App Kit level
-47, declared as ``permissions.slack``) posts through it — so this introduces zero new
-secret material, no second rotation obligation, and no second copy to leak. The
+store. Kiro Crew already holds one for its Slack gateway, and ``ctx.slack`` (the seam
+of kirodotdev/KiroCrew#47401, declared as ``permissions.slack``) posts through it — so this
+introduces zero new secret material, no second rotation obligation, and no second copy to leak. The
 consequence is a real constraint, not a shortcut: if the operator has not configured
 Slack for Kiro Crew itself, or has not added this channel to Kiro Crew's Slack settings,
 this channel is unavailable, and ``status()`` says which.
@@ -137,7 +137,7 @@ def set_settings(*, enabled: bool | None = None, channel_id: str | None = None) 
 class BoardClient:
     """The pin board's Slack client: ``ctx.slack``, in the shape the board was written to.
 
-    ``ctx.slack`` (App Kit level 47, ``permissions.slack``) posts through the gateway's own
+    ``ctx.slack`` (``permissions.slack``) posts through the gateway's own
     Slack connection, so this app holds no Slack token, and the gateway enforces ruling D7
     on kirodotdev/KiroCrew#26967 on every call: it posts and edits only in a channel the
     owner configured in Kiro Crew's own Slack settings, edits only a message this app
@@ -207,8 +207,8 @@ def status(client: Any | None = None) -> dict[str, Any]:
         detail = "No channel set — enter a channel ID (e.g. C0123456789)."
     elif not seam_present:
         detail = (
-            "This Kiro Crew cannot post to Slack for an app (App Kit level "
-            f"{_host.SLACK_SDK_LEVEL} is needed). Update Kiro Crew and it will work here."
+            "This Kiro Crew cannot post to Slack for an app yet. Update Kiro Crew and it "
+            "will work here."
         )
     elif not connected:
         detail = (

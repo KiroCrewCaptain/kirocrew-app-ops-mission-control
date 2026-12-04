@@ -34,9 +34,10 @@ through this file, from two public surfaces only:
    - ``ctx.app_token()`` and ``ctx.gateway_origin()`` (level 5): this app's own calls
      to the gateway's REST API (``gateway_api``): the notification push, and the
      status of a chat slot this app owns;
-   - ``ctx.slack`` (``permissions.slack``, level 47): posting the incident board in a
+   - ``ctx.slack`` (``permissions.slack``, kirodotdev/KiroCrew#47401): posting the incident board in a
      Slack channel the owner configured and linking a board thread to a slot this app
-     owns. A gateway below level 47 has none, and Slack is unavailable there;
+     owns. A gateway without the seam has no ``ctx.slack``, and Slack is unavailable
+     there;
    - ``ctx.sdk_level``: reported in ``ctx.health``.
 
 2. **The backend SDK**, ``kiro_crew.apps.backend_sdk`` (App Kit ``api-reference.md``,
@@ -80,10 +81,6 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: 26, the SDK's lock file, owner-only opener and hidden-character sanitizer 22, its
 #: credential scan 17, the rest of the SDK 7, ``ctx.app_token`` 5).
 REQUIRED_SDK_LEVEL = 27
-
-#: The level that publishes ``ctx.slack``. Below it Slack is unavailable and nothing
-#: else changes.
-SLACK_SDK_LEVEL = 47
 
 #: What a string becomes when there is no scrubber to clean it.
 MASK = "[REDACTED]"
@@ -310,8 +307,12 @@ def cron_service() -> Any | None:
 
 
 def slack() -> Any | None:
-    """``ctx.slack`` (level 47), or ``None`` on a gateway without it."""
-    seam_obj = seam("slack", level=SLACK_SDK_LEVEL)
+    """``ctx.slack``, or ``None`` on a gateway without it.
+
+    Detected by the member itself, not by a level number: a gateway publishes it only
+    with the seam, and a level a later release renumbers must not hide it.
+    """
+    seam_obj = seam("slack")
     return seam_obj if callable(getattr(seam_obj, "post", None)) else None
 
 
@@ -457,7 +458,7 @@ def sanitize_json_values(value: Any) -> Any:
 def missing() -> list[str]:
     """The required host controls the running gateway did not provide, for ``ctx.health``.
 
-    Slack is optional (level 47) and says why it is unavailable in its own status; the
+    Slack is optional and says why it is unavailable in its own status; the
     cron seam is reported by the rotation arm's own 503.
     """
     absent = [f"backend_sdk.{name}" for name in SDK_NAMES if sdk(name) is None]
