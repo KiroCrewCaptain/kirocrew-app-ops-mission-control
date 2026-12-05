@@ -346,6 +346,7 @@ core `fb28a3d3f77`) that touched `src/kiro_crew/apps/builtins/ops_mission_contro
 |---|---|---|
 | kirodotdev/KiroCrew#44417 | the ledger pull merges and the unpushed count reads `refs/remotes/origin/<branch>`, never a short `origin/<branch>` a local namesake could shadow | present since #8 (`9599180`), byte for byte in `backend/ledger_sync.py` and `tests/test_omc_ledger_sync_coverage.py` |
 | kirodotdev/KiroCrew#47007 | four lines of the module spec that named Code Review Sage as a sibling | not ported: `docs/spec.md` is the archived design record |
+| kirodotdev/KiroCrew#32243 (open when ported, by @lazarus-boop) | an automated resolve of a push-only (webhook) incident needs an explicit cleared event: `POST /incident/transition` from the agent tool answers 409 `recovery_evidence_required` without one, and the dispatch heartbeat resolves the incident itself on its cleared delivery before the spool ack | `backend/dispatch.py`, `backend/store.py` (`transition`'s `require_open` and `check` hooks, `open_signal_ids`), `backend/http_routes/lifecycle.py`, `backend/http_routes/agent_tool.py` (`is_automated_call`), `backend/providers/webhook.py`, `backend/registry.py`, `backend/routes.py`, the reconcile cron prompt in `app.json` and `tests/fixtures/builtin-app.json`, the three SOP and skill texts, `README.md`, `docs/spec.md`, `tests/test_push_only_resolve.py`, the SOP facts and the route contract cases (0.2.4) |
 
 The `apps.opsMissionControl.*` subtree of every dashboard catalog is unchanged since the
 pin. The pre-pin commits #45179, #45006, #43986 and #43881 changed only core's copy of
@@ -354,8 +355,9 @@ is this app's own (ruling D6), so Crew's memory-provider switch has nothing to s
 
 Open Kiro Crew pull requests that still edit the wheel copy, as of this release:
 kirodotdev/KiroCrew#47170 (a draft rewording the two poll notes, in the page and the
-catalogs), kirodotdev/KiroCrew#46840 (the rotation-check script, already here since #10)
-and kirodotdev/KiroCrew#32243 (keeping push-only incidents open until cleared, not here).
+catalogs, not here), kirodotdev/KiroCrew#46840 (the rotation-check script, already here
+since #10) and kirodotdev/KiroCrew#32243 (keeping push-only incidents open until cleared,
+here since 0.2.4, row above).
 
 ## What Kiro Crew keeps doing
 

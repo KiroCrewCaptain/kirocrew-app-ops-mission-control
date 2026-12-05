@@ -138,6 +138,13 @@ to fetch what is firing right now.
    approval, a question, or an investigation that stopped without a diagnosis.
 4. Use **Mark resolved** when you have fixed something yourself. A closed incident
    moves to **Closed — postmortems**, with its write-up.
+   An incident from the inbound webhook is different for the agent: a webhook sender
+   announces a fault once and never repeats it, so its silence is not recovery. The
+   agent and the reconcile job cannot close such an incident until the sender reports
+   it cleared, and the app refuses them with 409 `recovery_evidence_required`; when the
+   cleared event arrives, the heartbeat closes the incident itself. Until then the
+   agent moves it to **Waiting on you** with its diagnosis, and you close it with
+   **Mark resolved**.
 5. At the end of a shift, open **Handover**: it says what is waiting on a person,
    what is in progress, what keeps happening and which sources are blind spots.
    **Copy as text** gives you the same digest to paste anywhere.
