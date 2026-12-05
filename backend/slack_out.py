@@ -141,8 +141,8 @@ class BoardClient:
     Slack connection, so this app holds no Slack token, and the gateway enforces ruling D7
     on kirodotdev/KiroCrew#26967 on every call: it posts and edits only in a channel the
     owner configured in Kiro Crew's own Slack settings, edits only a message this app
-    posted, and links a thread only to a slot this app owns. A refusal raises, and every
-    caller here treats a raise as "not written".
+    posted and, on a gateway whose seam links threads, links a thread only to a slot this
+    app owns. A refusal raises, and every caller here treats a raise as "not written".
     """
 
     def __init__(self, seam: Any) -> None:
@@ -174,6 +174,14 @@ class BoardClient:
     async def post_message(self, channel: str, text: str, thread_ts: str | None = None) -> str:
         ts = await self._seam.post(channel, text, thread_ts=thread_ts)
         return str(ts or "")
+
+    def links_threads(self) -> bool:
+        """Whether this gateway's ``ctx.slack`` links a thread to a slot (``link_thread``).
+
+        Detected by the member itself, as ``_host.slack`` detects the seam: a gateway whose
+        seam posts and edits but does not link yet (kirodotdev/KiroCrew#47506) has none.
+        """
+        return callable(getattr(self._seam, "link_thread", None))
 
     async def link_thread(self, slot_key: str, channel: str, thread_ts: str) -> None:
         await self._seam.link_thread(slot_key, channel, thread_ts)
@@ -418,9 +426,9 @@ async def link_thread_to_investigation(incident: Incident) -> bool:
     this app's, so its thread stays unlinked and the route reports
     ``slack_thread_replyable: false``.
 
-    Returns whether the link was made. Never raises, and a host without the seam (or
-    without the slot yet) is a no-op — the slot is created after the claim, so early calls
-    are expected to miss and later ones succeed.
+    Returns whether the link was made. Never raises, and a host without the seam, a seam
+    that does not link threads, or no slot yet is a no-op — the slot is created after the
+    claim, so early calls are expected to miss and later ones succeed.
     """
     if not incident.slack_thread_ts:
         return False
@@ -428,7 +436,7 @@ async def link_thread_to_investigation(incident: Incident) -> bool:
     if not ok:
         return False
     client = board_client()
-    if client is None:
+    if client is None or not client.links_threads():
         return False
     slot_key = incident.slot_key or f"{APP_NAME}-{incident.incident_id}"
     try:

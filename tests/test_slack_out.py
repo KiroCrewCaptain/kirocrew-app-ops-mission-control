@@ -511,6 +511,27 @@ class _FakeSeam:
         self.links.append((slot_key, thread_ts, channel))
 
 
+class _PostOnlySeam:
+    """``ctx.slack`` on a gateway that posts and edits but does not link threads yet."""
+
+    def __init__(self) -> None:
+        self.posted: list[tuple[str, str]] = []
+        self.updated: list[str] = []
+
+    def available(self) -> bool:
+        return True
+
+    def allows_channel(self, channel: str) -> bool:
+        return channel == "C0123456789"
+
+    async def post(self, channel: str, text: str, *, blocks=None, thread_ts=None) -> str:
+        self.posted.append((channel, text))
+        return "171000.6"
+
+    async def update(self, channel: str, ts: str, *, text: str, blocks=None) -> None:
+        self.updated.append(ts)
+
+
 def _bind_seam(test: unittest.TestCase, seam: Any) -> None:
     from backend import _host
 
@@ -582,6 +603,22 @@ class TestBoardThreadIsReplyable(_HomeIsolated):
     async def test_a_host_failure_is_never_fatal(self) -> None:
         _bind_seam(self, _FakeSeam(own_slots={self.slot}, raises=RuntimeError("host refused")))
         self.assertFalse(await slack_out.link_thread_to_investigation(self._with_ts()))
+
+    async def test_a_seam_that_does_not_link_is_a_quiet_no_op(self) -> None:
+        """A gateway whose ``ctx.slack`` posts and edits but has no ``link_thread``."""
+        seam = _PostOnlySeam()
+        _bind_seam(self, seam)
+        with self.assertNoLogs(slack_out.logger, level="INFO"):
+            self.assertFalse(await slack_out.link_thread_to_investigation(self._with_ts()))
+        # The board itself still posts and edits in place on such a gateway.
+        client = slack_out.board_client()
+        self.assertIsNotNone(client)
+        self.assertFalse(client.links_threads())
+        self.assertTrue(await slack_out.publish(self._with_ts(), client))
+        self.assertEqual(seam.updated, ["171000.5"])
+        fresh = store.update_fields(self.incident.incident_id, slack_thread_ts="")
+        self.assertTrue(await slack_out.publish(fresh, client))
+        self.assertEqual(len(seam.posted), 1)
 
     async def test_linking_is_skipped_when_slack_output_is_off(self) -> None:
         slack_out.set_settings(enabled=False)
