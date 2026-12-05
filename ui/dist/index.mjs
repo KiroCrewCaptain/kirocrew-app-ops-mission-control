@@ -3344,6 +3344,9 @@ function OpsMissionControlPage() {
 				children: /* @__PURE__ */ jsxs(Card, { children: [/* @__PURE__ */ jsx(CardTitle, { children: i18nT("apps.opsMissionControl.opsMissionControlPage.board") }), stateQuery.isLoading ? /* @__PURE__ */ jsx("p", {
 					className: "text-sm text-muted",
 					children: i18nT("apps.opsMissionControl.opsMissionControlPage.loading")
+				}) : stateQuery.isError && !state ? /* @__PURE__ */ jsx(ErrorNotice, {
+					message: stateQuery.error.message,
+					askAgent: true
 				}) : incidents.length === 0 ? /* @__PURE__ */ jsx(Fragment, { children: !cachedSignals ? /* @__PURE__ */ jsx(EmptyState, {
 					icon: /* @__PURE__ */ jsx(Radio, { className: "lucide-inline" }),
 					title: i18nT("apps.opsMissionControl.opsMissionControlPage.no_incidents_claimed"),
@@ -3778,7 +3781,11 @@ function OpsMissionControlPage() {
 					" ",
 					i18nT("apps.opsMissionControl.opsMissionControlPage.knowledge_ledger")
 				] }),
-				ledgerEntries.length === 0 ? /* @__PURE__ */ jsx("p", {
+				ledgerQuery.isError && !ledgerQuery.data ? /* @__PURE__ */ jsx(ErrorNotice, {
+					className: "mt-2",
+					message: ledgerQuery.error.message,
+					askAgent: true
+				}) : ledgerEntries.length === 0 ? /* @__PURE__ */ jsx("p", {
 					className: "text-sm text-muted mt-2",
 					children: i18nT("apps.opsMissionControl.opsMissionControlPage.empty_each_investigation_that_finds_a_reusable_f")
 				}) : /* @__PURE__ */ jsxs("table", {
