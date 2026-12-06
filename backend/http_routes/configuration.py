@@ -303,24 +303,26 @@ async def _handle_put_settings(request: web.Request, *, _audit: AuditWriter) -> 
     # ---- PHASE 1: validate everything. Only `return 400` below this line, never a write. ----
 
     # The autonomy ceiling is read-only here (ruling D11 on kirodotdev/KiroCrew#26967): the
-    # owner sets `mode` and `autonomy_rules` in the ceiling file, outside the app. Refused
+    # owner sets `mode` and `autonomy_rules` outside the app, on its page in Kiro Crew from
+    # App Kit level 59 (`ownerCeilings`) or in the ceiling file before that. Refused
     # first, before anything else is read, so a request naming either changes nothing.
     ceiling_keys = sorted(k for k in policy_store.CEILING_KEYS if k in body)
     if ceiling_keys:
         _audit("settings_put", " ".join(ceiling_keys), "denied", error="autonomy_ceiling_read_only")
-        return web.json_response(
-            {
-                "error": (
-                    "The autonomy ceiling (mode and act-rules) cannot be changed from Ops "
-                    "Mission Control. Only the Kiro Crew owner changes it, in "
-                    f"{policy_store.POLICY_FILENAME} in the Kiro Crew data home; no agent "
-                    "can write that file."
-                ),
-                "code": "autonomy_ceiling_read_only",
-                "fields": ceiling_keys,
-            },
-            status=403,
-        )
+        refusal: dict[str, Any] = {
+            "error": (
+                "The autonomy ceiling (mode and act-rules) cannot be changed from Ops "
+                "Mission Control. Only the Kiro Crew owner changes it, "
+                f"{policy_store.where_the_owner_sets_the_ceiling()}; no agent can write "
+                "that file."
+            ),
+            "code": "autonomy_ceiling_read_only",
+            "fields": ceiling_keys,
+        }
+        page = policy_store.owner_ceilings_page()
+        if page is not None:
+            refusal["owner_page"] = page
+        return web.json_response(refusal, status=403)
 
     # The rotation identity and the strict-gating flag are the OTHER two inputs to the same
     # authorization decision as `mode`/`autonomy_rules`, and they live on the same fenced floor.

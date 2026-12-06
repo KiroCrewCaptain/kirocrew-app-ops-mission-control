@@ -200,6 +200,29 @@ class TestSettingsRoute(_HomeIsolatedAsync):
                 self.assertEqual(rotation.app_mode(), "observe")
                 self.assertFalse(policy_store.policy_path().exists())
 
+    async def test_from_level_59_the_refusal_sends_the_owner_to_kiro_crews_page(self):
+        """Kiro Crew edits the file ``ownerCeilings`` declares on this app's page there."""
+        from backend import _host
+
+        _host.context().sdk_level = 59
+        response = await routes._handle_put_settings(_request({"mode": "act"}))
+        self.assertEqual(response.status, 403)
+        body = _payload(response)
+        self.assertEqual(body["code"], "autonomy_ceiling_read_only")
+        self.assertEqual(body["owner_page"], "/apps/detail/ops-mission-control#owner-ceilings")
+        self.assertIn(body["owner_page"], body["error"])
+        self.assertIn(policy_store.POLICY_FILENAME, body["error"])
+
+    async def test_below_level_59_the_refusal_names_the_file_alone(self):
+        from backend import _host
+
+        _host.context().sdk_level = 58
+        response = await routes._handle_put_settings(_request({"autonomy_rules": []}))
+        self.assertEqual(response.status, 403)
+        body = _payload(response)
+        self.assertNotIn("owner_page", body)
+        self.assertIn(f"in {policy_store.POLICY_FILENAME} in the Kiro Crew data home", body["error"])
+
     async def test_primary_flag_round_trips(self):
         from backend import rotation
 

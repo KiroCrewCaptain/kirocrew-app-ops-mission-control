@@ -85,7 +85,7 @@ never a change here, and no Kiro Crew API was invented for this port.
 | `iconUrl` / `heroImage*` as `/app-assets/...` SVGs, `screenshots` an `/app-assets` PNG (`app.json:134-140`) | `iconPath` / `heroImage` / `heroImageDark` / `screenshots` as repo-relative PNGs under `assets/` | A registry app's art is repo-relative, and the catalog refuses SVG for a non-builtin source. The PNGs were rendered from the built-in SVGs (kept beside them): the icon at 512×512 on an opaque tile with `--ico-a` / `--ico-b` resolved to fixed colours, the heroes at 1200×675. |
 | `ui.pages` `[{"route": "/ops-mission-control", "label": "Mission Control", "icon": "Radio"}]`, page compiled into the dashboard (`app.json:125-131`, `website/src/apps/builtinRegistry.ts:71`) | `ui.entry: "dist/index.mjs"` (committed ESM bundle built from `ui/src/`), `ui.pages` `[{"route": "/apps/ops-mission-control", "label": "Mission Control"}]` | An installed app ships its page as a bundle AppHost loads. The legacy route and glyph of an adopted record come from Kiro Crew's adoption pin, never from this manifest. |
 | App Store copy keys in the dashboard catalogs (`website/src/components/appstore/appManifest.ts:304-318`) | `l10n` block in `app.json` for the 11 non-English locales | The listing copy travels with the app. It is the `apps.opsMissionControl.manifest` subtree of `ui/i18n/<locale>.json`, kept equal by a test. |
-| No `license`, no `minKiroCrewVersion` | `"license": "Apache-2.0"`, `"minKiroCrewVersion": "0.13.0"` | The repository's licence. 0.13.0 is the first release line with App Kit level 1 (structural route records, `ctx.require_owner`, `ctx.embed`, `APP_SDK_LEVEL = 1`); a 0.12 route registry skips every record that is not its own `AppRoute`, so every route would answer 404 there. |
+| No `license`, no `minKiroCrewVersion` | `"license": "Apache-2.0"`, `"minKiroCrewVersion": "0.16.0"` | The repository's licence. The floor is the first Kiro Crew release at App Kit level 59, the level Kiro Crew's adoption pin of this tree names (`ownerCeilings`, kirodotdev/KiroCrew#47902; `ctx.slack.link_thread` is 58 and `ctx.data_home` 26). No shipped release reaches it: the 0.15.0 release branch is at 56, so the store would otherwise offer a 0.13 to 0.15 host a release whose ceiling page, thread link and pin it cannot serve. Kiro Crew compares only the numeric release (`apps/version.py`, `parse_version`): `0.16.0.<n>` and `0.16.0rc<n>` insider builds and `0.16.0-nightly.<stamp>` count as 0.16.0, so a build cut before level 59 reached `main` is offered this release too; its Settings names the ceiling file instead of linking to Kiro Crew's page. The floor is not later than the first release without the built-in copy, so no host that drops the copy is refused the app. Until 0.2.5 the floor was 0.13.0, the first line with App Kit level 1. |
 | The core MCP tool `ops_mission_control_api` (`mcp_tools/apps.py:117-146`, `:660-707`), its allowlist and query rule (`validation_parts/app_schemas.py:38-90`) and its channel deny of `POST /rotation/arm` (`channel.py:126-145`, enforced in `mcp_core_parts/governance.py`) | `app.json` `agentTools` declares the same tool (name, title, description, argument names, enums, `maxLength` 512 and 32,768, `maxResultChars` 60,000), and `POST /agent-tools` (`backend/http_routes/agent_tool.py`) serves it: the allowlist, the query rule, GET-only query and POST-only body, the JSON-object body walked through the host's hidden-character sanitizer then the redaction pass (`routes._scrub_inbound`), the hold of `POST /rotation/arm` for a caller whose forwarded `X-Session-Key` is a `channel:` key (403 `channel_agent_refused`, audited), then the route's own served handler over an `AgentCall` view of the request | App Kit seam level 2 (KiroCrew #32660). On a Kiro Crew that still ships the core tool, the core keeps the name and serves every call (a declared name a core tool has is never the app's), so nothing changes for an agent; on one whose wheel copy serves it on the same seam, the declared tool is every agent's. `tests/test_agent_tool_route.py` pins parity with whichever the host ships and drives a validated call through the host's own `/api/app-tools/call` handler and `RouteRegistry`. See gap 2 for what Kiro Crew still has to change |
 | Provider tokens in `<data home>/ops_mission_control_secrets.json`, published through the host's auth-store staging (`secrets.py:47-48`) | `<data dir>/secrets/secrets.json`, declared `"credentialMasks": ["secrets/"]`, written beside itself inside the masked directory; the built-in's file carried over once and removed on the first change | The owner ruling on kirodotdev/KiroCrew#26967 (2026-11-13, item 2) moves the store into the app's own data directory under `credentialMasks`, so no core row has to name it once the built-in is gone (gap 1); ruling D11 gives the app no staged publish onto a data-home leaf, so the old file is removed rather than rewritten |
 | A refused host function surfaced as aiohttp's 500 | `503 {"code": "host_unsupported"}` from the record adapter | A route that reaches a missing host function is refused by its stand-in before any write; the page and the agent can tell that from a crash. |
@@ -145,10 +145,16 @@ dashboard state or Application; `tests/test_host_stand_ins.py` takes each one aw
 
 ## What a person loses, and why
 
-- **The autonomy ceiling is not editable in the app** (D11). The owner changes it in
-  the ceiling file by hand (README, "The autonomy ceiling"). No Kiro Crew page edits
-  it yet. The page still offers the mode and act-rule controls, and a change answers
-  the refusal, which names the file; showing them read-only is the next UI release.
+- **The autonomy ceiling is not editable in the app** (D11). Settings shows the mode
+  and the act rules read-only. From App Kit level 59 the owner changes them on the
+  app's page in Kiro Crew (`ownerCeilings` in `app.json`, kirodotdev/KiroCrew#47902,
+  linked from Settings as `/apps/detail/ops-mission-control#owner-ceilings`); on an
+  older Kiro Crew only in the ceiling file by hand (README, "The autonomy ceiling"). A
+  `PUT /settings` naming either half is still refused `autonomy_ceiling_read_only`,
+  and the refusal names the page or the file. Kiro Crew's page checks each field's
+  shape, but not that a rule carries a resource pattern or a label match: a rule saved
+  with neither is ignored here (it can only narrow, never widen), and the field help
+  says so. An "at least one of" check in Kiro Crew's form is a later core change.
 - **A ledger lesson no longer comes up in an ordinary chat's memory recall** (D6), only
   in this app's investigation briefs. The rows the built-in wrote into Crew's memory
   stay there; this app never touches Crew's memory.
@@ -367,7 +373,8 @@ cannot move keeps running the built-in copy, unchanged. Gaps 2 (the tool listing
 5 and 6 are closed in Kiro Crew, and the token store has moved (gap 1), so nothing
 in Kiro Crew holds the pin back. The tree declares a `credentialMasks` directory entry,
 and the agent's file-tool gate fences it only from App Kit level 10
-(kirodotdev/KiroCrew#37459), so the pin needs `--min-sdk-level 10`: a host below it
+(kirodotdev/KiroCrew#37459), and `ownerCeilings` needs level 59
+(kirodotdev/KiroCrew#47902), so the pin needs `--min-sdk-level 59`: a host below it
 keeps the built-in.
 
 ## Release handoff: one commit for both pins

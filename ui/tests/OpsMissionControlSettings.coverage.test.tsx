@@ -26,6 +26,7 @@ import { render, screen, fireEvent, waitFor, within, cleanup, act } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { OpsApiError } from '../src/api'
+import { stubNavigate, stubSdkLevel } from './stubs/app-sdk'
 import type {
   AutonomyRule,
   BoardState,
@@ -219,21 +220,23 @@ afterEach(() => cleanup())
 /* ── autonomy ceiling ─────────────────────────────────────────────────────── */
 
 describe('the autonomy ceiling', () => {
-  it('opens on the mode the gateway reports, with that mode\'s consequence spelled out', async () => {
+  it('shows the mode the gateway reports, with that mode\'s consequence spelled out', async () => {
     mockApi.rotation.mockResolvedValue({ ...ROTATION, mode: 'propose' })
     renderPanel()
 
+    expect(await screen.findByText('Most it may do now: Propose')).toBeInTheDocument()
     expect(
-      await screen.findByText(/drafts the acknowledge \/ resolve \/ comment action/),
+      screen.getByText(/drafts the acknowledge \/ resolve \/ comment action/),
     ).toBeInTheDocument()
     // Observe's paragraph belongs to a DIFFERENT mode; only the active one renders.
     expect(screen.queryByText(/Writes nothing to any provider/)).not.toBeInTheDocument()
   })
 
-  it('writes the picked mode through the settings route', async () => {
+  it('offers no control that would change it, and writes nothing', async () => {
     renderPanel()
-    fireEvent.click(await screen.findByRole('radio', { name: /Act/ }))
-    await waitFor(() => expect(mockApi.putSettings).toHaveBeenCalledWith({ mode: 'act' }))
+    await screen.findByText('Most it may do now: Observe')
+    expect(screen.queryByRole('radio', { name: /Act/ })).not.toBeInTheDocument()
+    expect(mockApi.putSettings).not.toHaveBeenCalled()
   })
 
   it('warns, on act, that the mode alone grants nothing', async () => {
@@ -252,11 +255,27 @@ describe('the autonomy ceiling', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('surfaces a refused write instead of leaving the click silent', async () => {
-    mockApi.putSettings.mockRejectedValue(new Error('mode not accepted: act'))
+  it('names the file on a Kiro Crew that has no owner page for it', async () => {
     renderPanel()
-    fireEvent.click(await screen.findByRole('radio', { name: /Act/ }))
-    expect(await screen.findByText('mode not accepted: act')).toBeInTheDocument()
+    expect(
+      await screen.findByText(/in ops_mission_control_policy\.json in the Kiro Crew data home/),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Change in Kiro Crew' })).not.toBeInTheDocument()
+  })
+
+  it('links to the owner page on a Kiro Crew at App Kit level 59', async () => {
+    stubSdkLevel(59)
+    renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: 'Change in Kiro Crew' }))
+    expect(stubNavigate).toHaveBeenCalledWith('/apps/detail/ops-mission-control#owner-ceilings')
+    expect(screen.queryByText(/in the Kiro Crew data home/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the file line one level below', async () => {
+    stubSdkLevel(58)
+    renderPanel()
+    expect(await screen.findByText(/in the Kiro Crew data home/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Change in Kiro Crew' })).not.toBeInTheDocument()
   })
 })
 
@@ -272,10 +291,10 @@ describe('the act-rules card', () => {
     expect(screen.queryByText('Act rules')).not.toBeInTheDocument()
   })
 
-  it('says there are no rules yet, and points at the form below', async () => {
+  it('says there are no rules yet', async () => {
     withRules([])
     renderPanel()
-    expect(await screen.findByText(/No rules yet/)).toBeInTheDocument()
+    expect(await screen.findByText('No act rules yet.')).toBeInTheDocument()
   })
 
   it('lists an existing grant in full, not as a count', async () => {
@@ -292,56 +311,16 @@ describe('the act-rules card', () => {
     expect(screen.getByText('all actions')).toBeInTheDocument()
   })
 
-  it('revokes the row that was clicked and keeps the rest', async () => {
-    const keep: AutonomyRule = { source: 'pagerduty', mode: 'act', resource_glob: 'db-*' }
-    withRules([{ source: 'cloudwatch', mode: 'act', resource_glob: 'prod-*' }, keep])
-    renderPanel()
-
-    const revokes = await screen.findAllByRole('button', { name: 'Revoke rule' })
-    fireEvent.click(revokes[0])
-    await waitFor(() =>
-      expect(mockApi.putSettings).toHaveBeenCalledWith({ autonomy_rules: [keep] }),
-    )
-  })
-
-  it('offers no form at all when no configured signal source exists', async () => {
-    withRules([])
-    mockApi.providers.mockResolvedValue({
-      providers: [
-        provider({ configured: false }),
-        provider({ id: 'schedule-file', display_name: 'Schedule file', roles: ['rotation'] }),
-      ],
-    })
-    renderPanel()
-
-    expect(await screen.findByText(/Connect a signal source first/)).toBeInTheDocument()
-    expect(screen.queryByText('Resource pattern')).not.toBeInTheDocument()
-  })
-
-  it('grants only once BOTH a source and a pattern are chosen', async () => {
-    withRules([])
+  it('offers no way to add or revoke a rule, even with a signal source configured', async () => {
+    withRules([{ source: 'cloudwatch', mode: 'act', resource_glob: 'prod-*' }])
     mockApi.providers.mockResolvedValue({ providers: [provider()] })
     renderPanel()
 
-    const glob = await findField(/Resource pattern/)
-    const grant = commitIn(/Resource pattern/)
-    expect(grant).toHaveTextContent('Grant')
-    // A pattern with no source is not a rule; the backend would 400 it.
-    fireEvent.change(glob, { target: { value: 'prod-*' } })
-    expect(grant).toBeDisabled()
-
-    // The host's Select (a native <select> in this stand-in) picks by value.
-    fireEvent.change(screen.getByRole('combobox', { name: 'Signal source' }), {
-      target: { value: 'cloudwatch' },
-    })
-    await waitFor(() => expect(grant).toBeEnabled())
-
-    fireEvent.click(grant)
-    await waitFor(() =>
-      expect(mockApi.putSettings).toHaveBeenCalledWith({
-        autonomy_rules: [{ source: 'cloudwatch', mode: 'act', resource_glob: 'prod-*' }],
-      }),
-    )
+    await screen.findByText('prod-*')
+    expect(screen.queryByRole('button', { name: 'Revoke rule' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Resource pattern')).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Signal source' })).not.toBeInTheDocument()
+    expect(mockApi.putSettings).not.toHaveBeenCalled()
   })
 })
 

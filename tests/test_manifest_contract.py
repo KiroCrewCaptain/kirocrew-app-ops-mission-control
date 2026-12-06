@@ -172,7 +172,7 @@ class TestTheBundle(unittest.TestCase):
 
     def test_level_1_names_are_feature_detected(self) -> None:
         text = _text()
-        for name in ("Select",):
+        for name in ("Select", "APP_SDK_LEVEL"):
             with self.subTest(name=name):
                 self.assertIn(f'"{name}" in ', text)
 
@@ -192,6 +192,31 @@ class TestTheManifest(unittest.TestCase):
             with self.subTest(field=key):
                 self.assertEqual(manifest.get(key), builtin.get(key))
         self.assertEqual(manifest["platform"], builtin["platform"])
+
+    def test_declares_its_ceiling_for_kiro_crews_owner_page(self) -> None:
+        """App Kit level 59: the owner edits the ceiling file on this app's page in Kiro Crew.
+
+        The block names the one file ``policy_store`` reads, exactly the two keys that are
+        the ceiling, and a rule row with exactly the fields ``rotation.AutonomyRule`` reads,
+        with the choices the gate accepts (``models.MODE_ORDER``, ``models.VALID_ACTIONS``); a rule with neither a resource pattern nor a
+        label match is dropped, and the help says so where the owner fills them in.
+        """
+        from backend import models, policy_store
+
+        ceilings = _manifest()["ownerCeilings"]
+        self.assertEqual([c["file"] for c in ceilings], [policy_store.POLICY_FILENAME])
+        fields = {f["key"]: f for f in ceilings[0]["fields"]}
+        self.assertEqual(set(fields), set(policy_store.CEILING_KEYS))
+        self.assertEqual({c["value"] for c in fields["mode"]["choices"]}, set(models.MODE_ORDER))
+        rules = fields["autonomy_rules"]
+        row = {f["key"]: f for f in rules["fields"]}
+        self.assertEqual(set(row), {"source", "mode", "resource_glob", "label_match", "actions"})
+        self.assertEqual({c["value"] for c in row["mode"]["choices"]}, set(models.MODE_ORDER))
+        self.assertEqual({c["value"] for c in row["actions"]["choices"]}, set(models.VALID_ACTIONS))
+        needs = "A rule needs a resource pattern or a label match."
+        for field_ in (rules, row["resource_glob"], row["label_match"]):
+            with self.subTest(field=field_["key"]):
+                self.assertIn(needs, field_["help"])
 
     def test_declares_nothing_adoption_cannot_carry(self) -> None:
         manifest = _manifest()

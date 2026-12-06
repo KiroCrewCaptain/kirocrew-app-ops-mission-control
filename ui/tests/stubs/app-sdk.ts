@@ -17,6 +17,21 @@ import type { AppApi, ChatLaunchOptions, DateOptions, NumberOptions } from '@kir
 
 let locale = 'en'
 
+/** The host's App Kit level the page reads (a live binding, so a test can move it). */
+export let APP_SDK_LEVEL = 1
+
+/** Pretend the host is at App Kit `level` for the next reads. */
+export function stubSdkLevel(level: number): void {
+  APP_SDK_LEVEL = level
+}
+
+/** What `useNavigate()` hands the page; a test reads the paths it was asked for. */
+export const stubNavigate = vi.fn<(path: string) => void>()
+
+export function useNavigate(): (path: string) => void {
+  return stubNavigate
+}
+
 /** The host's active language for the next lookups. */
 export function stubLocale(next: string): void {
   locale = next
@@ -26,7 +41,9 @@ export const stubOpenChat = vi.fn<(opts?: ChatLaunchOptions) => void>()
 
 export function resetStubSdk(): void {
   locale = 'en'
+  APP_SDK_LEVEL = 1
   stubOpenChat.mockReset()
+  stubNavigate.mockReset()
 }
 
 export function activeLocale(): string {
@@ -50,7 +67,6 @@ export function compareText(a: string, b: string): number {
   return new Intl.Collator(locale, { numeric: true, sensitivity: 'base' }).compare(a, b)
 }
 
-export const APP_SDK_LEVEL = 1
 
 class ScopedError extends Error {
   status: number
