@@ -56,7 +56,8 @@
       },
       "incidentChat": {
         "ask_about_incident": "询问 {{incidentId}} 的情况…",
-        "live_investigation_header": "{{incident}}{{title}} 的实时调查。在这里回复即可答复代理或引导它。"
+        "live_investigation_header": "{{incident}}{{title}} 的实时调查。在这里回复即可答复代理或引导它。",
+        "no_chat_to_show": "没有可显示的 {{incident}} 会话。调查记录诊断结果后，会显示在此事件上。"
       },
       "manifest": {
         "use_case_1": "监视运维信号、调查事件、复用已验证的修复，并交接完整的本地审计记录。",

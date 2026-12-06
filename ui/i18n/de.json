@@ -56,7 +56,8 @@
       },
       "incidentChat": {
         "ask_about_incident": "Ask about {{incidentId}}…",
-        "live_investigation_header": "Live investigation for {{incident}}{{title}}. Reply here to answer the agent or steer it."
+        "live_investigation_header": "Live investigation for {{incident}}{{title}}. Reply here to answer the agent or steer it.",
+        "no_chat_to_show": "Für {{incident}} gibt es keinen Chat zum Anzeigen. Die Diagnose erscheint bei diesem Vorfall, sobald die Untersuchung sie erfasst."
       },
       "manifest": {
         "description": "Ein autonomer Ersthelfer für den Betrieb. Er beobachtet deine Alarme, Pager-Meldungen und Überwachungen, übernimmt selbst, was auslöst, untersucht es mit echtem Kontext und schlägt eine Korrektur vor — und hält alles Gelernte in einem lokalen Register, damit der zweite Vorfall schneller geht als der erste.",
