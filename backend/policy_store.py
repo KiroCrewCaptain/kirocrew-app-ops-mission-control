@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import CorruptDocumentError
-from ._host import app_data_dir, atomic_write, data_home, ensure_directory, locked
+from ._host import APP_NAME, app_data_dir, atomic_write, data_home, ensure_directory, locked, sdk_level
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,13 @@ logger = logging.getLogger(__name__)
 #: the two equal, because a rename here without the fence entry silently un-protects the
 #: ceiling, which is the whole failure this file exists to prevent.
 POLICY_FILENAME = "ops_mission_control_policy.json"
+
+#: The App Kit level at which Kiro Crew edits a file an app declares in ``ownerCeilings``
+#: (this app declares :data:`POLICY_FILENAME`) on the app's own page, owner only.
+OWNER_CEILINGS_LEVEL = 59
+
+#: Where the owner edits the ceiling in Kiro Crew, from :data:`OWNER_CEILINGS_LEVEL`.
+OWNER_CEILINGS_PATH = f"/apps/detail/{APP_NAME}#owner-ceilings"
 
 _MODE_KEY = "mode"
 _RULES_KEY = "autonomy_rules"
@@ -306,8 +313,25 @@ def set_ceiling(*, mode: str | None = None, rules: list[Any] | None = None) -> N
         raise ValueError("set_ceiling requires at least one of mode/rules")
     raise CeilingReadOnly(
         "the autonomy ceiling (mode and act-rules) is read-only in Ops Mission Control: "
-        f"the owner sets it in {POLICY_FILENAME} in the Kiro Crew data home"
+        f"the owner sets it {where_the_owner_sets_the_ceiling()}"
     )
+
+
+def owner_ceilings_page() -> str | None:
+    """Kiro Crew's page where the owner edits the ceiling, or ``None`` on an older host."""
+    return OWNER_CEILINGS_PATH if sdk_level() >= OWNER_CEILINGS_LEVEL else None
+
+
+def where_the_owner_sets_the_ceiling() -> str:
+    """Where the owner changes the ceiling on this Kiro Crew, as a phrase for a sentence.
+
+    From :data:`OWNER_CEILINGS_LEVEL` Kiro Crew edits :data:`POLICY_FILENAME` on this app's
+    page (``ownerCeilings`` in ``app.json``); an older one has no page for it, only the file.
+    """
+    page = owner_ceilings_page()
+    if page is not None:
+        return f"on Ops Mission Control's page in Kiro Crew ({page}), which edits {POLICY_FILENAME}"
+    return f"in {POLICY_FILENAME} in the Kiro Crew data home"
 
 
 def set_mode(mode: str) -> None:

@@ -151,9 +151,9 @@ to fetch what is firing right now.
 6. When you trust the app with more, raise its **Autonomy** from **Observe** to
    **Propose** (it drafts the action and asks you first) or **Act** (it does it,
    but only for alarms that match an **Act rule**). The app cannot change its own
-   autonomy: **Settings** shows it, refuses a change and says where to make it, and
-   you change it outside the app, as [The autonomy ceiling](#the-autonomy-ceiling)
-   below says. Every action is recorded.
+   autonomy: **Settings** shows it and says where to change it, and you change it in
+   Kiro Crew, as [The autonomy ceiling](#the-autonomy-ceiling) below says. Every
+   action is recorded.
 
 ![The Handover tab: a headline saying nothing is waiting on you, two incidents in progress and autonomy is observe so nothing will be written to any provider, with Refresh and Copy as text buttons, an empty What keeps happening card and a Coverage card naming the inbound webhook as watched and the unconfigured sources as blind spots](docs/media/use-case-handover-light.png)
 
@@ -217,20 +217,28 @@ autonomy. Sign in as that person.
 Your Kiro Crew is missing something this version of the app needs. Update Kiro
 Crew to the latest release.
 
-**Settings says the autonomy ceiling cannot be changed from Ops Mission Control.**
-That is by design: an app may not raise its own ceiling. Change it as
+**Settings has no control for the mode or the Act rules.**
+That is by design: an app may not raise its own ceiling. Change them as
 [The autonomy ceiling](#the-autonomy-ceiling) says.
 
 **I switched to Act and nothing happens.**
 **Act** needs both the mode and an **Act rule** that matches the alarm's source
-and resource. Add one to the ceiling file, as below.
+and resource. Add one where you set the mode, as below.
 
 ## The autonomy ceiling
 
 The mode and the act rules are a ceiling on what the app may do to your alarm
-services, so the app never writes them and no agent can. Only you change them,
-in `~/.kiro/crew/ops_mission_control_policy.json` (under `$KIROCREW_HOME` if you
-set it), with any text editor:
+services, so the app never writes them and no agent can. Only you change them.
+
+On Kiro Crew 0.16.0 and later, press **Change in Kiro Crew** in **Settings**, or
+open the app's details in Kiro Crew (**Apps → Library**, the Ops Mission Control
+tile, **Details**): the section **What Ops Mission Control may do on its own** sets
+the mode and lists the act rules, one row per kind of alert. Only the Kiro Crew
+owner sees it.
+
+On an older Kiro Crew there is no such page: edit
+`~/.kiro/crew/ops_mission_control_policy.json` (under `$KIROCREW_HOME` if you set
+it) with any text editor:
 
 ```json
 {
@@ -242,10 +250,11 @@ set it), with any text editor:
 ```
 
 `mode` is `observe` (the default), `propose` or `act`. Each rule names a
-`source` and at least one of `resource_glob` or `label_match`; an `act` rule that
-matches everything is ignored. **Settings** shows what the file says. Ops
-Mission Control reads the file again on every decision, so a change applies at
-once.
+`source` and at least one of `resource_glob` or `label_match`; a rule with
+neither is ignored, and so is an `act` rule that matches everything. **Settings**
+shows what the file says. Ops Mission Control reads the file again on every
+decision, so a change applies at once, and a file it cannot read, or one that is
+empty or damaged, counts as `observe` with no act rules.
 
 ## Development
 
@@ -280,8 +289,11 @@ to, and what a person loses.
 
 ### What it needs from Kiro Crew
 
-Kiro Crew at App Kit level 27 or later for everything but Slack, and for Slack a
-Kiro Crew with the app Slack seam (kirodotdev/KiroCrew#47401). The app reaches Kiro Crew through two public surfaces only, both in
+Kiro Crew 0.16.0 or later (`minKiroCrewVersion`), the first release at App Kit
+level 59, where Kiro Crew edits the autonomy ceiling on the app's page
+(`ownerCeilings`, kirodotdev/KiroCrew#47902) and links an investigation's Slack
+thread (`ctx.slack.link_thread`, level 58). The backend itself runs from level 27,
+and Slack posting needs the app Slack seam (level 50). The app reaches Kiro Crew through two public surfaces only, both in
 `backend/_host.py`: the App Kit context its routes hook is handed (the owner
 gate, the audit and scrub seams, the shared embedder, webhook governance under
 its own name, its own cron jobs, plugin admission, the data home, its app token
@@ -291,8 +303,10 @@ public backend SDK, `kiro_crew.apps.backend_sdk` (the sandbox for `git` and
 the hidden-character sanitizer). No backend module imports `kiro_crew`, and
 nothing reads the gateway's own state. On an older Kiro Crew each missing
 control refuses: a route that needs one answers 503 `host_unsupported`, and the
-app reports degraded health. `minKiroCrewVersion` stays 0.13.0, the first
-release whose route registry accepts this app's routes at all.
+app reports degraded health. Kiro Crew compares only a version's numeric
+release, so a 0.16.0 nightly or insider build cut before level 59 reached its
+`main` also counts as 0.16.0: there Settings names the ceiling file instead of
+linking to Kiro Crew's page, until the build is updated.
 
 ### Provider companions
 

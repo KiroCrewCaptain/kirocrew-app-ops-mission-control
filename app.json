@@ -1,11 +1,11 @@
 {
   "name": "ops-mission-control",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "displayName": "Ops Mission Control",
   "description": "An autonomous ops first responder. Watches your alarms, pages, and monitors; claims what fires; investigates it with real context; and proposes a fix — keeping everything it learns in a local ledger so the second occurrence is faster than the first.",
   "author": "kirocrew",
   "license": "Apache-2.0",
-  "minKiroCrewVersion": "0.13.0",
+  "minKiroCrewVersion": "0.16.0",
   "tags": [
     "ops",
     "oncall",
@@ -198,6 +198,107 @@
   },
   "credentialMasks": [
     "secrets/"
+  ],
+  "ownerCeilings": [
+    {
+      "file": "ops_mission_control_policy.json",
+      "title": "What Ops Mission Control may do on its own",
+      "description": "The most it may do with an alert, and the alerts it may act on without asking you.",
+      "fields": [
+        {
+          "key": "mode",
+          "label": "Most it may do",
+          "type": "choice",
+          "choices": [
+            {
+              "value": "observe",
+              "label": "Only watch"
+            },
+            {
+              "value": "propose",
+              "label": "Suggest a fix"
+            },
+            {
+              "value": "act",
+              "label": "Act on its own"
+            }
+          ]
+        },
+        {
+          "key": "autonomy_rules",
+          "label": "Alerts it may act on",
+          "type": "list",
+          "maxItems": 50,
+          "help": "Each row lets it act on one kind of alert. Leave the actions unticked to allow every action. A rule needs a resource pattern or a label match.",
+          "fields": [
+            {
+              "key": "source",
+              "label": "Alert source",
+              "type": "text",
+              "required": true,
+              "maxLength": 64
+            },
+            {
+              "key": "mode",
+              "label": "Most it may do",
+              "type": "choice",
+              "required": true,
+              "choices": [
+                {
+                  "value": "observe",
+                  "label": "Only watch"
+                },
+                {
+                  "value": "propose",
+                  "label": "Suggest a fix"
+                },
+                {
+                  "value": "act",
+                  "label": "Act on its own"
+                }
+              ]
+            },
+            {
+              "key": "resource_glob",
+              "label": "Resource pattern",
+              "type": "text",
+              "maxLength": 256,
+              "help": "A rule needs a resource pattern or a label match."
+            },
+            {
+              "key": "label_match",
+              "label": "Only with these labels",
+              "type": "pairs",
+              "maxItems": 16,
+              "help": "A rule needs a resource pattern or a label match."
+            },
+            {
+              "key": "actions",
+              "label": "Allowed actions",
+              "type": "choices",
+              "choices": [
+                {
+                  "value": "ack",
+                  "label": "Acknowledge"
+                },
+                {
+                  "value": "resolve",
+                  "label": "Resolve"
+                },
+                {
+                  "value": "comment",
+                  "label": "Comment"
+                },
+                {
+                  "value": "silence",
+                  "label": "Silence"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
   ],
   "ui": {
     "entry": "dist/index.mjs",

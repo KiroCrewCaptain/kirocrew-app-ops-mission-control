@@ -10,9 +10,10 @@
  * - **Secrets are write-only.** The API never returns a stored token, so a field
  *   that is already set shows a placeholder and an explicit Replace action rather
  *   than a pre-filled value. Never round-trip a secret through this form.
- * - **Autonomy is a ceiling.** The mode selector sets the app-level maximum; a
- *   per-signal rule can only narrow it. The copy says so, because "act" reads as
- *   a feature and is actually a grant of write access to production.
+ * - **Autonomy is a ceiling, and this panel only shows it.** The owner sets the
+ *   app-level maximum and the per-signal rules in Kiro Crew, never here; a rule can
+ *   only narrow the mode. The copy says so, because "act" reads as a feature and is
+ *   actually a grant of write access to production.
  *
  * i18n — DONE. Every string in this app's five components and `api.ts` routes through
  * `i18nT` (~310 keys), and the keys are mirrored into all nine non-English catalogs so
@@ -44,21 +45,19 @@ import {
   BellRing,
   CalendarClock,
   Clock,
-  Eye,
   FolderGit2,
   GitBranch,
   Info,
   MessageSquare,
   Radio,
   UserCheck,
-  Zap,
   KeyRound,
   Trash2,
   ShieldAlert,
 } from 'lucide-react'
-import { useImeGuard } from '@kirocrew/app-sdk'
-import { Badge, Btn, Card, CardTitle, ErrorNotice, Input, SegmentedControl, SendBtn, Toggle } from '@kirocrew/app-sdk/ui'
-import { Select } from './hostSdk'
+import { useImeGuard, useNavigate } from '@kirocrew/app-sdk'
+import { Badge, Btn, Card, CardTitle, ErrorNotice, Input, SendBtn, Toggle } from '@kirocrew/app-sdk/ui'
+import { OWNER_CEILINGS_LEVEL, OWNER_CEILINGS_PATH, hostSdkLevel } from './hostSdk'
 import { i18nT } from './i18n'
 import { fmtUnit } from './format'
 import {
@@ -1387,42 +1386,41 @@ function HeartbeatCard({
   )
 }
 
+/** The ceiling file Kiro Crew keeps read-only to every agent; the owner sets it. */
+const CEILING_FILE = 'ops_mission_control_policy.json'
+
 /**
- * Author the per-signal grants that `act` mode needs.
- *
- * This whole component is the fix for a dead end: mode could be set to `act`, the copy said
- * grants came from "patterns you have explicitly allowlisted with a rule", and there was
- * NOWHERE to write one — `policy_store.set_rules` had no caller and `/rotation` returned only
- * a count. So `act` was unreachable, and an operator following the manual (which said to edit
- * `data/config.json`) got silent Propose behavior instead, because the keystone store ignores
- * that file once the policy file exists.
- *
- * A rule needs a resource glob or a label match; the backend refuses a blanket act-grant with
- * a 400 and this form requires the glob for the same reason, so the refusal is visible before
- * a round trip rather than as a server error.
+ * Where the owner changes the autonomy ceiling, which this app only shows (ruling D11 on
+ * kirodotdev/KiroCrew#26967: the app has no write path to it). From App Kit level 59 Kiro
+ * Crew edits the file this app declares in `ownerCeilings` on the app's own page, owner
+ * only; an older Kiro Crew has no page for it, so the line names the file instead.
  */
-function ActRulesCard({
-  rules,
-  sources,
-  onSave,
-  saving,
-  error,
-}: {
-  rules: AutonomyRule[]
-  sources: ProviderInfo[]
-  onSave: (rules: AutonomyRule[]) => void
-  saving: boolean
-  error: string
-}) {
-  const [source, setSource] = useState('')
-  const [glob, setGlob] = useState('')
+function CeilingOwnerNote() {
+  const navigate = useNavigate()
+  if (hostSdkLevel() >= OWNER_CEILINGS_LEVEL) {
+    return (
+      <div className="flex items-center gap-2 mt-3">
+        <p className="text-[13px] text-muted">
+          {i18nT('apps.opsMissionControl.settingsPanel.ceiling_change_on_app_page')}
+        </p>
+        <Btn onClick={() => navigate(OWNER_CEILINGS_PATH)}>
+          {i18nT('apps.opsMissionControl.settingsPanel.ceiling_change_in_kiro_crew')}
+        </Btn>
+      </div>
+    )
+  }
+  return (
+    <p className="text-[13px] text-muted mt-3">
+      {i18nT('apps.opsMissionControl.settingsPanel.ceiling_change_in_file', { file: CEILING_FILE })}
+    </p>
+  )
+}
 
-  // Only providers that actually emit signals can be the subject of a grant, and only
-  // configured ones: a rule naming an unconfigured provider can never match, so offering it
-  // would be an invitation to author something inert.
-  const eligible = sources.filter((p) => p.configured && p.roles.includes('signal'))
-  const canAdd = source !== '' && glob.trim() !== '' && !saving
-
+/**
+ * The per-signal grants `act` mode needs, as the ceiling file holds them. Read-only: the
+ * owner writes them where the mode is written (`CeilingOwnerNote`), and this app never does.
+ */
+function ActRulesCard({ rules }: { rules: AutonomyRule[] }) {
   return (
     <Card>
       <CardTitle>{i18nT('apps.opsMissionControl.settingsPanel.act_rules')}</CardTitle>
@@ -1432,10 +1430,10 @@ function ActRulesCard({
 
       {rules.length === 0 ? (
         <p className="text-[13px] text-muted">
-          {i18nT('apps.opsMissionControl.settingsPanel.no_rules_yet_add_one_below_to_grant_authority_fo')}
+          {i18nT('apps.opsMissionControl.settingsPanel.no_act_rules')}
         </p>
       ) : (
-        <ul className="flex flex-col gap-1.5 mb-3">
+        <ul className="flex flex-col gap-1.5">
           {rules.map((rule, index) => (
             <li
               key={`${rule.source}-${rule.resource_glob ?? ''}-${index}`}
@@ -1449,86 +1447,20 @@ function ActRulesCard({
                   ? rule.actions.join(', ')
                   : i18nT('apps.opsMissionControl.settingsPanel.all_actions')}
               </span>
-              {/* `aria-disabled` while a save is in flight, NOT `disabled`, which would
-                  leave the tab order and drop a keyboard user's focus. */}
-              <Btn
-                aria-disabled={saving || undefined}
-                className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
-                onClick={() => {
-                  if (saving) return
-                  onSave(rules.filter((_, i) => i !== index))
-                }}
-                aria-label={i18nT('apps.opsMissionControl.settingsPanel.revoke_rule')}
-              >
-                <Trash2 className="lucide-inline" />
-              </Btn>
             </li>
           ))}
         </ul>
       )}
-
-      {eligible.length === 0 ? (
-        <p className="text-[12px] text-muted mt-2">
-          {i18nT('apps.opsMissionControl.settingsPanel.connect_a_signal_source_first_a_rule_naming_an_u')}
-        </p>
-      ) : (
-        <div className="flex flex-col gap-2 mt-3">
-          {/* A div, not a label: the host Select renders a button, so `htmlFor`/`id` no
-              longer associate and the visible heading's own key becomes the aria-label
-              instead. "Choose a source" stays SELECTABLE (re-picking it clears `source`
-              and re-disables Grant), which is what `clearLabel` is for. */}
-          <div className="flex items-center gap-2 text-[13px]">
-            <span className="w-44 shrink-0 text-muted">
-              {i18nT('apps.opsMissionControl.settingsPanel.signal_source')}
-            </span>
-            <Select
-              options={eligible.map((p) => p.id)}
-              optionLabels={eligible.map((p) => p.display_name)}
-              value={source}
-              onChange={setSource}
-              clearLabel={i18nT('apps.opsMissionControl.settingsPanel.choose_a_source')}
-              aria-label={i18nT('apps.opsMissionControl.settingsPanel.signal_source')}
-            />
-          </div>
-          {/* Input BOTH nested and bound by htmlFor/id, matching the Slack channel row —
-              jsx-a11y/label-has-for wants both forms and still warns because `Input` is a
-              wrapper it cannot see through. Same warning as the eight existing rows here. */}
-          <label className="flex items-center gap-2 text-[13px]" htmlFor="omc-rule-glob">
-            <span className="w-44 shrink-0 text-muted">
-              {i18nT('apps.opsMissionControl.settingsPanel.resource_pattern')}
-            </span>
-            <Input
-              id="omc-rule-glob"
-              value={glob}
-              placeholder={i18nT('apps.opsMissionControl.settingsPanel.prod_star')}
-              onChange={(e) => setGlob(e.target.value)}
-            />
-            <SendBtn
-              disabled={!canAdd}
-              onClick={() => {
-                onSave([
-                  ...rules,
-                  { source, mode: 'act', resource_glob: glob.trim() },
-                ])
-                setSource('')
-                setGlob('')
-              }}
-            >
-              {i18nT('apps.opsMissionControl.settingsPanel.grant')}
-            </SendBtn>
-          </label>
-          <p className="text-[12px] text-muted">
-            {i18nT('apps.opsMissionControl.settingsPanel.a_pattern_is_required_there_is_no_wildcard_grant')}
-          </p>
-        </div>
-      )}
-
-      {/* No hand-off: the new rule's signal source and resource pattern (`omc-rule-glob`)
-          are unsaved until Grant. */}
-      <ErrorNotice className="mt-2" message={error} />
     </Card>
   )
 }
+
+/** The mode's own label, the same words the owner's page in Kiro Crew shows beside it. */
+const MODE_LABEL_KEY = {
+  observe: 'apps.opsMissionControl.settingsPanel.mode_observe_label',
+  propose: 'apps.opsMissionControl.settingsPanel.mode_propose_label',
+  act: 'apps.opsMissionControl.settingsPanel.mode_act_label',
+} as const
 
 export default function SettingsPanel() {
   const queryClient = useQueryClient()
@@ -1572,34 +1504,11 @@ export default function SettingsPanel() {
         <p className="text-[13px] text-muted mb-3">
           {i18nT('apps.opsMissionControl.settingsPanel.the_maximum_this_instance_may_do_a_per_signal_ru')}
         </p>
-        {/* collapse={false}: inside a Card, `> * { z-index: 1 }` traps the
-            collapsed dropdown overlay beneath the rows below it. */}
-        {/* Literal keys inline rather than a `.map()` over a key table: `check-i18n-keys`
-            cannot follow a key through a closure parameter, and a site it cannot resolve is
-            one it cannot verify — which exempts it from every downstream check. */}
-        <SegmentedControl
-          segments={[
-            {
-              key: 'observe',
-              label: i18nT('apps.opsMissionControl.settingsPanel.mode_observe_label'),
-              icon: <Eye className="lucide-inline" />,
-            },
-            {
-              key: 'propose',
-              label: i18nT('apps.opsMissionControl.settingsPanel.mode_propose_label'),
-              icon: <MessageSquare className="lucide-inline" />,
-            },
-            {
-              key: 'act',
-              label: i18nT('apps.opsMissionControl.settingsPanel.mode_act_label'),
-              icon: <Zap className="lucide-inline" />,
-            },
-          ]}
-          value={mode}
-          onChange={(value) => settingsMutation.mutate({ mode: value })}
-          layoutId="omc-mode"
-          collapse={false}
-        />
+        <p className="text-[13px]">
+          {i18nT('apps.opsMissionControl.settingsPanel.ceiling_mode_is', {
+            mode: i18nT(MODE_LABEL_KEY[mode]),
+          })}
+        </p>
         <p className="text-[13px] text-muted mt-3">{i18nT(MODE_HELP_KEY[mode])}</p>
         {mode === 'act' ? (
           <p className="text-[13px] text-warn mt-2 flex items-start gap-1.5">
@@ -1609,11 +1518,10 @@ export default function SettingsPanel() {
             </span>
           </p>
         ) : null}
-        {/* An un-actionable empty-state line lived here and was a dead end: it named the gap
-            without offering any way to close it. The rules card below IS the way, so the
-            statement moved there, next to the form that answers it. */}
-        {/* No hand-off: this page also holds the provider rows' identity, login and
-            secret drafts, which the navigation would discard. */}
+        <CeilingOwnerNote />
+        {/* Every settings write on this page reports here, the first card. No hand-off:
+            this page also holds the provider rows' identity, login and secret drafts,
+            which the navigation would discard. */}
         {settingsMutation.isError ? (
           <ErrorNotice
             className="mt-2"
@@ -1623,18 +1531,10 @@ export default function SettingsPanel() {
       </Card>
 
       {/* Rendered whenever the gateway reports the rules (not gated on `mode === 'act'`):
-          an operator must be able to prepare and review grants BEFORE flipping the mode,
-          and must be able to see what is still granted after flipping it back. */}
+          the owner reviews what is granted before raising the mode, and what is still
+          granted after lowering it. */}
       {rotationQuery.data?.rules_detail !== undefined ? (
-        <ActRulesCard
-          rules={rotationQuery.data.rules_detail}
-          sources={providers}
-          onSave={(next) => settingsMutation.mutate({ autonomy_rules: next })}
-          saving={settingsMutation.isPending}
-          error={
-            settingsMutation.isError ? (settingsMutation.error as Error).message : ''
-          }
-        />
+        <ActRulesCard rules={rotationQuery.data.rules_detail} />
       ) : null}
 
       <Card>

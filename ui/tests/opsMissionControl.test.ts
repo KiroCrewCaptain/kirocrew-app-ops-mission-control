@@ -1530,40 +1530,30 @@ describe('a provider-supplied URL cannot become an executable link', () => {
 })
 
 /**
- * The `act` autonomy tier — the app's headline capability — had no authoring path at all.
+ * The autonomy ceiling is the owner's, not this app's (ruling D11 on kirodotdev/KiroCrew#26967).
  *
- * Exactly the same class as the team-repo gap above, and worse in consequence:
- * `policy_store.set_rules` had ZERO callers, `/rotation` returned only a rule COUNT, and the
- * panel rendered "No rules defined yet." with nothing to click. The shipped manual told
- * operators to edit `data/config.json` — which the keystone store ignores once the policy file
- * exists. So every act-mode adopter silently got Propose behavior with no error anywhere.
+ * The panel once authored act-rules and the mode through `PUT /settings`; the backend now
+ * refuses both with `autonomy_ceiling_read_only`, so those controls could only fail. The panel
+ * shows what the ceiling file says and sends the owner to Kiro Crew's own page for it
+ * (`ownerCeilings`, App Kit level 59), or names the file on an older Kiro Crew.
  */
-describe('Settings can author the act-rules that authorize a write', () => {
+describe('Settings shows the autonomy ceiling and never writes it', () => {
   const panel = readPanel('SettingsPanel.tsx')
 
-  it('sends autonomy_rules through the settings mutation', () => {
-    expect(panel).toContain('autonomy_rules')
-  })
-
   it('renders the rules themselves, not just the count', () => {
-    // A count cannot be reviewed or revoked. `rules_detail` is the list.
+    // A count cannot be reviewed. `rules_detail` is the list.
     expect(panel).toContain('rules_detail')
   })
 
-  it('offers a revoke affordance, so authority can be taken back', () => {
-    expect(panel).toMatch(/rules\.filter\(/)
+  it('sends neither half of the ceiling through a settings write', () => {
+    expect(rendered(panel)).not.toMatch(/mutate\(\{\s*(mode|autonomy_rules)\b/)
+    expect(rendered(panel)).not.toMatch(/autonomy_rules:/)
   })
 
-  it('requires a resource pattern before the grant button enables', () => {
-    // The backend refuses a blanket act-grant with a 400; the form must refuse it first so
-    // the operator sees the constraint instead of a server error.
-    expect(panel).toMatch(/glob\.trim\(\) !== ''/)
-  })
-
-  it('only offers configured signal sources', () => {
-    // A rule naming an unconfigured provider can never match, so offering it would invite
-    // the operator to author something inert.
-    expect(panel).toMatch(/p\.configured && p\.roles\.includes\('signal'\)/)
+  it('links to the owner page from App Kit level 59, and names the file below it', () => {
+    expect(panel).toMatch(/hostSdkLevel\(\) >= OWNER_CEILINGS_LEVEL/)
+    expect(panel).toContain('navigate(OWNER_CEILINGS_PATH)')
+    expect(panel).toContain('settingsPanel.ceiling_change_in_file')
   })
 
   it('no longer dead-ends on the un-actionable empty state', () => {

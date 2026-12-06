@@ -61,6 +61,10 @@ declare module '@kirocrew/app-sdk' {
   }
 
   export function useAppApi(): AppApi
+  /** Navigate the dashboard to one of its routes (host-controlled). */
+  export function useNavigate(): (path: string) => void
+  /** The host's App Kit seam level; absent on a host older than the export. */
+  export const APP_SDK_LEVEL: number | undefined
   export function useImeGuard(): ImeGuard
   export function useLanguageGeneration(): number
   export function activeLocale(): string
