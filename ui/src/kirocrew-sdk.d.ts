@@ -54,10 +54,18 @@ declare module '@kirocrew/app-sdk' {
 
   export type NumberOptions = Omit<Intl.NumberFormatOptions, 'localeMatcher'>
 
+  /** What the embed's chat shows (App Kit level 47; an older host never reports it). */
+  export type ChatPanelStatus =
+    | { state: 'opening' }
+    | { state: 'shown'; mids: string[] }
+    | { state: 'failed'; error: string }
+    | { state: 'gone' }
+
   export interface ChatEmbedProps {
     slotKey: string
     placeholder?: string
     composerMaxHeight?: number
+    onStatus?: (status: ChatPanelStatus) => void
   }
 
   export function useAppApi(): AppApi

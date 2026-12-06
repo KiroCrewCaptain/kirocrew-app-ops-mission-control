@@ -2808,6 +2808,19 @@ For app-token callers, the Gateway also requires `permissions.sessionApproval`;
 without it approvals return 403 `session_approval_not_granted`. Session ownership
 rules still apply.
 
+Often the incident has no slot this app can read. The dispatch job launches an
+investigation with `spawn_run`, so no slot exists under the key, and a chat under
+it that the app did not open (a person's, or one a crew agent made) answers the
+same `404 slot_not_found` as a missing one. The embed reports that as `gone`
+through `onStatus` (App Kit level 47), and its own load error and Retry could only
+meet the same 404 again. So while the status is `gone`, `IncidentChat` replaces the
+header with one line saying there is no chat to show and that the diagnosis lands
+on the incident, and hides the embed without unmounting it: its re-checks and push
+reads still find a slot that appears later, and the next status other than `gone`
+brings it back. Any other failed read keeps the embed and its Retry on screen.
+The line is a polite live region (`role="status"`), so a screen reader hears the
+change when the embed goes away.
+
 Approvals from an embed depend on three core behaviours, all upstream of this app:
 
 - `ChatEmbed` passes `onApprove`; without it approval cards would render with buttons that do

@@ -56,7 +56,8 @@
       },
       "incidentChat": {
         "ask_about_incident": "Ask about {{incidentId}}…",
-        "live_investigation_header": "Live investigation for {{incident}}{{title}}. Reply here to answer the agent or steer it."
+        "live_investigation_header": "Live investigation for {{incident}}{{title}}. Reply here to answer the agent or steer it.",
+        "no_chat_to_show": "There is no chat to show for {{incident}}. Its diagnosis appears on this incident once the investigation records it."
       },
       "manifest": {
         "description": "An autonomous ops first responder. Watches your alarms, pages, and monitors; claims what fires; investigates it with real context; and proposes a fix — keeping everything it learns in a local ledger so the second occurrence is faster than the first.",

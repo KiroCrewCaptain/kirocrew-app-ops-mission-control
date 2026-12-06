@@ -56,7 +56,8 @@
       },
       "incidentChat": {
         "ask_about_incident": "Ask about {{incidentId}}…",
-        "live_investigation_header": "Investigación en vivo de {{incident}}{{title}}. Responde aquí para contestar al agente o guiarlo."
+        "live_investigation_header": "Investigación en vivo de {{incident}}{{title}}. Responde aquí para contestar al agente o guiarlo.",
+        "no_chat_to_show": "No hay ningún chat que mostrar para {{incident}}. Su diagnóstico aparecerá en este incidente cuando la investigación lo registre."
       },
       "manifest": {
         "description": "Un primer respondedor autónomo para operaciones. Vigila tus alarmas, avisos de guardia y monitores; reclama lo que se dispara; lo investiga con contexto real; y propone una corrección — con todo lo que aprende guardado en un registro local para que la segunda vez sea más rápida que la primera.",

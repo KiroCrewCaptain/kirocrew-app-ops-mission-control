@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { i18nT } from '../src/i18n'
 import IncidentChat, {
   INCIDENT_CHAT_BOX_HEIGHT_PX,
@@ -102,6 +102,56 @@ describe('IncidentChat', () => {
         }),
       ),
     ).toBeInTheDocument()
+  })
+
+  it('says there is no chat to show while the slot is gone, and shows the embed again once it reads', () => {
+    // A 404 from the slot read (no slot, or one the app did not open) is `gone`.
+    // The embed's own load error and Retry would only meet the same 404 again.
+    render(<IncidentChat incidentId="zzq-42" title="zzq disk pressure" />)
+    const onStatus = probeProps.current.onStatus as (s: unknown) => void
+    expect(typeof onStatus).toBe('function')
+    const embedBox = screen.getByTestId('zzq-embed').parentElement as HTMLElement
+    const header = i18nT('apps.opsMissionControl.incidentChat.live_investigation_header', {
+      incident: 'zzq-42',
+      title: ' — zzq disk pressure',
+    })
+    const none = i18nT('apps.opsMissionControl.incidentChat.no_chat_to_show', { incident: 'zzq-42' })
+    expect(embedBox.hidden).toBe(false)
+
+    act(() => onStatus({ state: 'gone' }))
+    expect(screen.getByRole('status')).toHaveTextContent(none)
+    expect(screen.queryByText(header)).toBeNull()
+    // Still mounted, so its re-checks can find a slot that appears later.
+    expect(screen.getByTestId('zzq-embed')).toBeInTheDocument()
+    expect(embedBox.hidden).toBe(true)
+
+    act(() => onStatus({ state: 'shown', mids: ['m-1'] }))
+    expect(screen.getByText(header)).toBeInTheDocument()
+    expect(screen.queryByText(none)).toBeNull()
+    expect(embedBox.hidden).toBe(false)
+    expect((embedBox.parentElement as HTMLElement).style.height).toBe(`${INCIDENT_CHAT_BOX_HEIGHT_PX}px`)
+  })
+
+  it('shows the embed again for a read that fails some other way after the slot was gone', () => {
+    render(<IncidentChat incidentId="zzq-42" />)
+    const onStatus = probeProps.current.onStatus as (s: unknown) => void
+    act(() => onStatus({ state: 'gone' }))
+    expect(screen.getByTestId('zzq-embed').parentElement?.hidden).toBe(true)
+    // A real failure is the embed's to show, with its own error and Retry.
+    act(() => onStatus({ state: 'failed', error: 'gateway down' }))
+    expect(screen.getByTestId('zzq-embed').parentElement?.hidden).toBe(false)
+    expect(
+      screen.queryByText(i18nT('apps.opsMissionControl.incidentChat.no_chat_to_show', { incident: 'zzq-42' })),
+    ).toBeNull()
+  })
+
+  it('does not carry one incident\'s gone onto the next incident it is given', () => {
+    const { rerender } = render(<IncidentChat incidentId="zzq-42" />)
+    act(() => (probeProps.current.onStatus as (s: unknown) => void)({ state: 'gone' }))
+    expect(screen.getByTestId('zzq-embed').parentElement?.hidden).toBe(true)
+    rerender(<IncidentChat incidentId="zzq-43" />)
+    expect(probeProps.current.slotKey).toBe(incidentSlotKey('zzq-43'))
+    expect(screen.getByTestId('zzq-embed').parentElement?.hidden).toBe(false)
   })
 
   it('mounts and unmounts cleanly', () => {

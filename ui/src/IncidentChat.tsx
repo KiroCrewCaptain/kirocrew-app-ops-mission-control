@@ -1,8 +1,8 @@
 /**
  * IncidentChat — watch the agent work an incident, and talk to it.
  *
- * The dispatch heartbeat spawns one chat slot per incident and starts the
- * investigation inside it. Without this panel that conversation is invisible from
+ * When it can, the dispatch heartbeat opens one chat slot per incident and starts
+ * the investigation inside it. Without this panel that conversation is invisible from
  * the board: you can see an incident sitting in `investigating` but not what the
  * agent has actually found, and you cannot answer it when it asks. This mounts
  * the host's real chat renderer (the SDK's `ChatEmbed`) against that slot, so
@@ -17,8 +17,17 @@
  *
  * The slot key must match what the dispatch SOP names, or the panel renders an
  * empty conversation next to a live one.
+ *
+ * Often there is no such slot: the dispatch job launches the investigation with
+ * `spawn_run`, and a chat under this key that the app did not open is refused
+ * with the same 404 as a missing one. The embed reports that as `gone`, and
+ * would otherwise draw a load error whose Retry can only meet the same 404. So
+ * while it is `gone` the panel says there is no chat to show and hides the
+ * embed. The embed stays mounted, so its re-checks and push reads still find a
+ * slot that appears later, and its next status other than `gone` shows it again.
  */
-import { ChatEmbed } from '@kirocrew/app-sdk'
+import { useState } from 'react'
+import { ChatEmbed, type ChatPanelStatus } from '@kirocrew/app-sdk'
 import { i18nT } from './i18n'
 
 /**
@@ -48,6 +57,12 @@ export default function IncidentChat({
   incidentId: string
   title?: string
 }) {
+  const slotKey = incidentSlotKey(incidentId)
+  // Remembered against the slot it was reported for, so another incident's
+  // panel never opens hidden on the last one's `gone`.
+  const [goneSlot, setGoneSlot] = useState<string | null>(null)
+  const gone = goneSlot === slotKey
+  const onStatus = (status: ChatPanelStatus) => setGoneSlot(status.state === 'gone' ? slotKey : null)
   return (
     // Fixed-height flex column, and `min-h-0` on the growing child.
     //
@@ -60,19 +75,22 @@ export default function IncidentChat({
     // content, which silently defeats the overflow.
     <div
       className="mt-2 border-t border-border pt-2 flex flex-col"
-      style={{ height: INCIDENT_CHAT_BOX_HEIGHT_PX }}
+      style={gone ? undefined : { height: INCIDENT_CHAT_BOX_HEIGHT_PX }}
     >
-      <p className="text-[12px] text-muted mb-2 shrink-0">
-        {i18nT('apps.opsMissionControl.incidentChat.live_investigation_header', {
-          incident: incidentId,
-          title: title ? ` — ${title}` : '',
-        })}
+      <p className="text-[12px] text-muted mb-2 shrink-0" role="status">
+        {gone
+          ? i18nT('apps.opsMissionControl.incidentChat.no_chat_to_show', { incident: incidentId })
+          : i18nT('apps.opsMissionControl.incidentChat.live_investigation_header', {
+            incident: incidentId,
+            title: title ? ` — ${title}` : '',
+          })}
       </p>
-      <div className="flex-1 min-h-0">
+      <div className="flex-1 min-h-0" hidden={gone}>
         <ChatEmbed
-          slotKey={incidentSlotKey(incidentId)}
+          slotKey={slotKey}
           placeholder={i18nT('apps.opsMissionControl.incidentChat.ask_about_incident', { incidentId })}
           composerMaxHeight={INCIDENT_CHAT_COMPOSER_MAX_HEIGHT_PX}
+          onStatus={onStatus}
         />
       </div>
     </div>

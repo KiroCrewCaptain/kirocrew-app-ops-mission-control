@@ -56,7 +56,8 @@
       },
       "incidentChat": {
         "ask_about_incident": "Ask about {{incidentId}}…",
-        "live_investigation_header": "Live investigation for {{incident}}{{title}}. Reply here to answer the agent or steer it."
+        "live_investigation_header": "Live investigation for {{incident}}{{title}}. Reply here to answer the agent or steer it.",
+        "no_chat_to_show": "Non c’è nessuna chat da mostrare per {{incident}}. La diagnosi compare su questo incidente non appena l’indagine la registra."
       },
       "manifest": {
         "description": "Un primo soccorritore autonomo per le emergenze operative. Tiene d’occhio i tuoi allarmi, le chiamate di reperibilità e i monitor; prende in carico ciò che scatta; indaga con contesto reale; e propone una correzione — conservando in un registro locale tutto ciò che impara, così la seconda volta è più rapida della prima.",

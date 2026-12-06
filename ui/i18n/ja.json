@@ -56,7 +56,8 @@
       },
       "incidentChat": {
         "ask_about_incident": "{{incidentId}}について質問…",
-        "live_investigation_header": "{{incident}}{{title}}のライブ調査。エージェントに答えるか、それを操向するにはここで返信してください。"
+        "live_investigation_header": "{{incident}}{{title}}のライブ調査。エージェントに答えるか、それを操向するにはここで返信してください。",
+        "no_chat_to_show": "{{incident}} に表示できるチャットはありません。調査結果が記録されると、診断内容がこのインシデントに表示されます。"
       },
       "manifest": {
         "use_case_1": "運用シグナルを監視し、インシデントを調査し、実績のある修正を再利用して、完全なローカル監査証跡を引き継ぎます。",

@@ -56,7 +56,8 @@
       },
       "incidentChat": {
         "ask_about_incident": "Ask about {{incidentId}}…",
-        "live_investigation_header": "Live investigation for {{incident}}{{title}}. Reply here to answer the agent or steer it."
+        "live_investigation_header": "Live investigation for {{incident}}{{title}}. Reply here to answer the agent or steer it.",
+        "no_chat_to_show": "Aucun chat à afficher pour {{incident}}. Son diagnostic apparaît sur cet incident dès que l’investigation l’enregistre."
       },
       "manifest": {
         "description": "Un premier intervenant autonome pour l’exploitation. Il surveille tes alarmes, tes appels d’astreinte et tes moniteurs; prend en charge ce qui se déclenche; enquête avec un vrai contexte; et propose un correctif — en gardant tout ce qu’il apprend dans un registre local, pour que la deuxième occurrence aille plus vite que la première.",

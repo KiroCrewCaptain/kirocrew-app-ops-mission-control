@@ -64,8 +64,8 @@ as the tool takes them.
       instead, passing the same investigation kickoff (incident id, signal
       title, operating mode, and the `ops-mission-control` skill reference) as
       the task -- the investigator must start from the kickoff alone, not
-      from this dispatch turn's view of the other incidents. The incident panel shows "no session yet" without the
-      conventional slot key, but the investigation genuinely runs and its
+      from this dispatch turn's view of the other incidents. The incident panel then says there is no chat to show for the
+      incident, but the investigation genuinely runs and its
       outcome lands through the transition in (d).
 
       **Only continue to (d)'s `investigating` transition after the

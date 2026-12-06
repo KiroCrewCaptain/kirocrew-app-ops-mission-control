@@ -56,7 +56,8 @@
       },
       "incidentChat": {
         "ask_about_incident": "{{incidentId}}에 대해 질문…",
-        "live_investigation_header": "{{incident}}{{title}}의 실시간 조사입니다. 에이전트에게 답하거나 방향을 잡으려면 여기에 회신하세요."
+        "live_investigation_header": "{{incident}}{{title}}의 실시간 조사입니다. 에이전트에게 답하거나 방향을 잡으려면 여기에 회신하세요.",
+        "no_chat_to_show": "{{incident}}에 표시할 채팅이 없습니다. 조사 결과가 기록되면 진단 내용이 이 인시던트에 표시됩니다."
       },
       "manifest": {
         "use_case_1": "운영 신호를 감시하고, 인시던트를 조사하고, 검증된 수정 방법을 재사용하며, 완전한 로컬 감사 기록을 인계합니다.",
