@@ -3294,6 +3294,15 @@ function OpsMissionControlPage() {
 				}))
 			}) : null,
 			(() => {
+				const failedIds = Object.keys(dispatchMutation.data?.errors ?? {});
+				if (failedIds.length === 0) return null;
+				return /* @__PURE__ */ jsx(ErrorNotice, {
+					className: "mb-4",
+					message: i18nT("apps.opsMissionControl.signalsPanel.sources_did_not_answer_this_poll", { sources: failedIds.map((id) => providers.find((p) => p.id === id)?.display_name ?? id).join(", ") }),
+					askAgent: true
+				});
+			})(),
+			(() => {
 				const map = dispatchMutation.data?.verifications;
 				if (!map) return null;
 				const failed = Object.entries(map).filter(([, v]) => v === "still_firing");
