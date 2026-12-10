@@ -230,7 +230,7 @@ and resource. Add one where you set the mode, as below.
 The mode and the act rules are a ceiling on what the app may do to your alarm
 services, so the app never writes them and no agent can. Only you change them.
 
-On Kiro Crew 0.16.0 and later, press **Change in Kiro Crew** in **Settings**, or
+On Kiro Crew 0.15.0 and later, press **Change in Kiro Crew** in **Settings**, or
 open the app's details in Kiro Crew (**Apps → Library**, the Ops Mission Control
 tile, **Details**): the section **What Ops Mission Control may do on its own** sets
 the mode and lists the act rules, one row per kind of alert. Only the Kiro Crew
@@ -289,7 +289,7 @@ to, and what a person loses.
 
 ### What it needs from Kiro Crew
 
-Kiro Crew 0.16.0 or later (`minKiroCrewVersion`), the first release at App Kit
+Kiro Crew 0.15.0 or later (`minKiroCrewVersion`), the first release at App Kit
 level 59, where Kiro Crew edits the autonomy ceiling on the app's page
 (`ownerCeilings`, kirodotdev/KiroCrew#47902) and links an investigation's Slack
 thread (`ctx.slack.link_thread`, level 58). The backend itself runs from level 27,
@@ -304,7 +304,7 @@ the hidden-character sanitizer). No backend module imports `kiro_crew`, and
 nothing reads the gateway's own state. On an older Kiro Crew each missing
 control refuses: a route that needs one answers 503 `host_unsupported`, and the
 app reports degraded health. Kiro Crew compares only a version's numeric
-release, so a 0.16.0 nightly or insider build cut before level 59 reached its
+release, so a 0.15.0 release candidate cut before level 59 reached its release branch counts as 0.15.0, and a 0.16.0 nightly or insider build cut before level 59 reached its
 `main` also counts as 0.16.0: there Settings names the ceiling file instead of
 linking to Kiro Crew's page, until the build is updated.
 
