@@ -28,7 +28,10 @@ as the tool takes them.
    provider fanning out 200 alarms cannot spawn 200 sessions), attaches ledger
    matches and evidence, rechecks pending actions and runs the stale sweep. It
    returns `claimed` (each with `incident`, `matches`, `fast_path`), a `briefs`
-   map keyed by incident id, `released`, `errors` and `changed`. A single
+   map keyed by incident id, a `launched` map keyed by incident id, `released`,
+   `errors` and `changed`. `launched` names each incident whose investigation chat
+   the app already opened under `ops-mission-control-<incident_id>` and started
+   from its brief, with that slot key as the value. A single
    unreachable provider in `errors` is normal and is not worth a message. Do NOT
    claim with `POST /incident/claim` here: that is the board's manual claim (body
    `{"signal": {...}}`, recorded as `claimed_by: operator`) and it skips the
@@ -41,7 +44,12 @@ as the tool takes them.
 
    b. Read the entry's `incident.operating_mode` and `incident.ledger_matches`.
 
-   c. Create the investigation chat slot. **The slot key MUST be exactly
+   c. **If `launched[<incident_id>]` is set, the investigation is already running
+      in that slot: do not create a slot, post a kickoff or call `spawn_run` for
+      it.** Go straight to (d) with that slot key. The rest of this step is for an
+      incident missing from `launched`, which the app could not start itself.
+
+      Create the investigation chat slot. **The slot key MUST be exactly
       `ops-mission-control-<incident_id>`** (e.g. `ops-mission-control-INV-7`) —
       the dashboard's incident panel polls that key to show the user what you are
       doing, so any other key leaves them staring at an empty conversation beside
@@ -69,9 +77,9 @@ as the tool takes them.
       outcome lands through the transition in (d).
 
       **Only continue to (d)'s `investigating` transition after the
-      investigator actually launched** — a created slot with the kickoff
-      posted, or a `spawn_run` that returned a spawned agent id. If BOTH
-      launch paths fail, do not transition it and report the launch failure
+      investigator actually launched** — an entry in `launched`, a created slot
+      with the kickoff posted, or a `spawn_run` that returned a spawned agent id. If
+      every launch path fails, do not transition it and report the launch failure
       instead: transitioning to `investigating` with no investigator
       running marks the claim as handled and suppresses redispatch until the
       stale sweep, which is exactly how an alert goes quietly uninvestigated

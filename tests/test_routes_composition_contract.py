@@ -1227,6 +1227,108 @@ class TestTheLifecycleAndConfigurationEdges(_Home):
         payload = _payload(response)
         self.assertTrue(payload["changed"])
         self.assertEqual(list(payload["briefs"]), [incident.incident_id])
+        # No gateway to call here, so the SOP launches it as before.
+        self.assertEqual(payload["launched"], {})
+
+    async def _dispatch_with_gateway(
+        self,
+        *,
+        native_id: str = "probe-1",
+        opened: int = 200,
+        sent: int = 200,
+        raises: Exception | None = None,
+    ) -> tuple[dict[str, Any], mock.AsyncMock, mock.AsyncMock, Any]:
+        from backend import gateway_api
+
+        incident = self._claim(native_id=native_id)
+        result = mock.MagicMock(claimed=[dispatch.ClaimedIncident(incident=incident)])
+        result.to_dict.return_value = {"changed": True}
+        open_slot = mock.AsyncMock(
+            side_effect=raises, return_value=gateway_api.Answer(opened, {"error": "refused"})
+        )
+        send = mock.AsyncMock(return_value=gateway_api.Answer(sent, {"error": "refused"}))
+        with (
+            mock.patch.object(dispatch, "run_cycle", mock.AsyncMock(return_value=result)),
+            mock.patch.object(gateway_api, "available", return_value=True),
+            mock.patch.object(gateway_api, "open_slot", open_slot),
+            mock.patch.object(gateway_api, "send_to_slot", send),
+        ):
+            response = await routes._handle_dispatch(_request())
+        return _payload(response), open_slot, send, incident
+
+    async def test_a_dispatch_run_opens_and_starts_each_investigation_chat(self) -> None:
+        """The panel's chat exists: the app opens it under the exact key and starts it."""
+        payload, open_slot, send, incident = await self._dispatch_with_gateway()
+        key = f"ops-mission-control-{incident.incident_id}"
+        self.assertEqual(payload["launched"], {incident.incident_id: key})
+        open_slot.assert_awaited_once()
+        self.assertEqual(open_slot.await_args.args, (key,))
+        self.assertEqual(open_slot.await_args.kwargs["agent"], "ops-mission-control-dispatch")
+        self.assertTrue(open_slot.await_args.kwargs["title"].startswith(incident.incident_id))
+        sent_key, kickoff = send.await_args.args
+        self.assertEqual(sent_key, key)
+        self.assertIn("sops/investigate.md", kickoff)
+        self.assertIn(f"Operating mode: {incident.operating_mode}.", kickoff)
+        self.assertIn(payload["briefs"][incident.incident_id], kickoff)
+
+    async def test_a_refused_or_unreachable_launch_is_left_to_the_sop(self) -> None:
+        from backend import gateway_api
+
+        for n, case in enumerate(
+            (
+                {"opened": 403},
+                {"sent": 409},
+                {"raises": gateway_api.GatewayUnavailable("no token")},
+            )
+        ):
+            with self.subTest(**{k: str(v) for k, v in case.items()}):
+                payload, _open, send, _incident = await self._dispatch_with_gateway(
+                    native_id=f"refused-{n}", **case
+                )
+                self.assertEqual(payload["launched"], {})
+                if "sent" not in case:
+                    send.assert_not_awaited()
+
+    async def test_the_kickoff_send_asks_for_a_receipt_not_the_turns_stream(self) -> None:
+        """The send returns as soon as the turn starts, so a launch never reads as failed.
+
+        The fake gateway answers like the real one: a JSON receipt for ``ws=1``, else an
+        event stream that stays open while the turn runs. Fails when the send drops
+        ``ws=1``: the call times out and the SOP starts a second investigation.
+        """
+        from backend import gateway_api
+
+        seen: list[dict[str, Any]] = []
+        release = asyncio.Event()
+
+        async def chat(request: web.Request) -> web.StreamResponse:
+            seen.append({"query": dict(request.query), "body": await request.json()})
+            if request.query.get("ws") == "1":
+                return web.json_response({"ok": True})
+            stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await stream.prepare(request)
+            await stream.write(b'data: {"type": "text", "text": "looking"}\n\n')
+            await release.wait()
+            return stream
+
+        app = web.Application()
+        app.router.add_post("/api/chat", chat)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        self.addCleanup(release.set)
+        origin = str(server.make_url("")).rstrip("/")
+        with (
+            mock.patch.object(gateway_api, "_target", mock.AsyncMock(return_value=(origin, {}))),
+            mock.patch.object(gateway_api, "_CALL_TIMEOUT_SECS", 2.0),
+        ):
+            answer = await gateway_api.send_to_slot("ops-mission-control-INC-1", "go")
+
+        self.assertTrue(answer.ok)
+        self.assertEqual(
+            seen,
+            [{"query": {"ws": "1"}, "body": {"slot": "ops-mission-control-INC-1", "message": "go"}}],
+        )
 
     async def test_a_dispatch_run_briefs_no_incident_it_resolved_in_the_same_cycle(self) -> None:
         """A push signal fired and cleared before the heartbeat gets no investigation brief.
