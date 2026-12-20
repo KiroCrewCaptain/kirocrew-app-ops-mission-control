@@ -11,8 +11,9 @@ These routes, all reached without a new grant:
   gateway lists for an app token only the slots that app owns (``app.json`` declares
   the bare ``slots`` event, no wider scope), so this reads the live state of this app's
   own investigation slots and nothing else. ``POST /api/chat/slots`` and ``POST
-  /api/chat``, under the same declaration, open an incident's investigation slot under
-  its exact key and start its first turn: a slot an app token creates is that app's.
+  /api/chat?ws=1``, under the same declaration, open an incident's investigation slot
+  under its exact key and start its first turn: a slot an app token creates is that
+  app's.
 
 A call authenticates with ``await ctx.app_token()`` (App Kit level 5), sent as the
 gateway's session cookie ``mc_token_<port>``, against ``ctx.gateway_origin()``. No
@@ -36,7 +37,10 @@ logger = logging.getLogger(__name__)
 
 PUSH_PATH = "/api/notifications/push"
 SLOT_PATH = "/api/chat/slots"
-CHAT_PATH = "/api/chat"
+#: ``ws=1`` makes the gateway answer the send with a JSON receipt right away. Without
+#: it the answer is an event stream that stays open until the turn ends, which no
+#: call here waits for: the launch would read as failed while the turn still runs.
+CHAT_PATH = "/api/chat?ws=1"
 
 #: Seconds one call may take. Both answers are small.
 _CALL_TIMEOUT_SECS = 15.0
@@ -138,7 +142,11 @@ async def open_slot(key: str, *, title: str, agent: str) -> Answer:
 
 
 async def send_to_slot(key: str, message: str) -> Answer:
-    """Start a turn on this app's own slot *key* with *message* (``POST /api/chat``)."""
+    """Start a turn on this app's own slot *key* with *message*.
+
+    ``POST /api/chat?ws=1`` answers with the receipt as soon as the turn starts; the
+    turn's output reaches the slot's own chat, never this call.
+    """
     return await _call("POST", CHAT_PATH, json={"slot": key, "message": message})
 
 

@@ -1289,6 +1289,47 @@ class TestTheLifecycleAndConfigurationEdges(_Home):
                 if "sent" not in case:
                     send.assert_not_awaited()
 
+    async def test_the_kickoff_send_asks_for_a_receipt_not_the_turns_stream(self) -> None:
+        """The send returns as soon as the turn starts, so a launch never reads as failed.
+
+        The fake gateway answers like the real one: a JSON receipt for ``ws=1``, else an
+        event stream that stays open while the turn runs. Fails when the send drops
+        ``ws=1``: the call times out and the SOP starts a second investigation.
+        """
+        from backend import gateway_api
+
+        seen: list[dict[str, Any]] = []
+        release = asyncio.Event()
+
+        async def chat(request: web.Request) -> web.StreamResponse:
+            seen.append({"query": dict(request.query), "body": await request.json()})
+            if request.query.get("ws") == "1":
+                return web.json_response({"ok": True})
+            stream = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await stream.prepare(request)
+            await stream.write(b'data: {"type": "text", "text": "looking"}\n\n')
+            await release.wait()
+            return stream
+
+        app = web.Application()
+        app.router.add_post("/api/chat", chat)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        self.addCleanup(release.set)
+        origin = str(server.make_url("")).rstrip("/")
+        with (
+            mock.patch.object(gateway_api, "_target", mock.AsyncMock(return_value=(origin, {}))),
+            mock.patch.object(gateway_api, "_CALL_TIMEOUT_SECS", 2.0),
+        ):
+            answer = await gateway_api.send_to_slot("ops-mission-control-INC-1", "go")
+
+        self.assertTrue(answer.ok)
+        self.assertEqual(
+            seen,
+            [{"query": {"ws": "1"}, "body": {"slot": "ops-mission-control-INC-1", "message": "go"}}],
+        )
+
     async def test_a_dispatch_run_briefs_no_incident_it_resolved_in_the_same_cycle(self) -> None:
         """A push signal fired and cleared before the heartbeat gets no investigation brief.
 
