@@ -16,11 +16,13 @@ from aiohttp import web
 
 from .. import (
     dispatch,
+    investigation_launch,
     notify_out,
     rotation,
     slack_out,
     store,
 )
+from .board import canonical_slot_key
 from ._shared import (
     AuditWriter,
     RegistryLookup,
@@ -379,7 +381,17 @@ async def _handle_dispatch(request: web.Request) -> web.StreamResponse:
     payload = result.to_dict()
     # Give the caller a ready-to-use brief per claim so the investigating agent
     # does not spend its first turn re-fetching context Python already has.
-    payload["briefs"] = {
-        c.incident.incident_id: dispatch.investigation_brief(c) for c in result.claimed
-    }
+    briefs = {c.incident.incident_id: dispatch.investigation_brief(c) for c in result.claimed}
+    payload["briefs"] = briefs
+    # Open each claim's investigation chat under its exact key and start it here, with the
+    # app's own token: the dispatch agent has no way to make a slot under that key, which
+    # is what left the incident panel with no chat to show. `launched` maps each incident
+    # started this way to its slot key; one missing from it is the SOP's to launch.
+    launched: dict[str, str] = {}
+    for claimed in result.claimed:
+        incident_id = claimed.incident.incident_id
+        slot_key = canonical_slot_key(incident_id)
+        if await investigation_launch.launch(claimed, briefs[incident_id], slot_key):
+            launched[incident_id] = slot_key
+    payload["launched"] = launched
     return web.json_response(payload)

@@ -1,6 +1,6 @@
 """The gateway routes this app calls with its own app token, and nothing else.
 
-Two routes, both reached without a new grant:
+These routes, all reached without a new grant:
 
 * ``POST /api/notifications/push`` is every app's push endpoint: the gateway names this
   app as the source from the verified token, refuses a channel the manifest does not
@@ -10,7 +10,9 @@ Two routes, both reached without a new grant:
 * ``GET /api/chat/slots`` is under ``/api/chat``, which ``app.json`` declares. The
   gateway lists for an app token only the slots that app owns (``app.json`` declares
   the bare ``slots`` event, no wider scope), so this reads the live state of this app's
-  own investigation slots and nothing else.
+  own investigation slots and nothing else. ``POST /api/chat/slots`` and ``POST
+  /api/chat``, under the same declaration, open an incident's investigation slot under
+  its exact key and start its first turn: a slot an app token creates is that app's.
 
 A call authenticates with ``await ctx.app_token()`` (App Kit level 5), sent as the
 gateway's session cookie ``mc_token_<port>``, against ``ctx.gateway_origin()``. No
@@ -34,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 PUSH_PATH = "/api/notifications/push"
 SLOT_PATH = "/api/chat/slots"
+CHAT_PATH = "/api/chat"
 
 #: Seconds one call may take. Both answers are small.
 _CALL_TIMEOUT_SECS = 15.0
@@ -122,6 +125,21 @@ def available() -> bool:
 async def push_notification(payload: dict[str, Any]) -> Answer:
     """Push one notification; *payload* carries ``channel`` (the bare declared id)."""
     return await _call("POST", PUSH_PATH, json=payload)
+
+
+async def open_slot(key: str, *, title: str, agent: str) -> Answer:
+    """Create this app's chat slot under *key*, or answer the one it already owns.
+
+    ``POST /api/chat/slots`` with the app token makes the slot this app's: the gateway
+    stamps the caller's app on a named slot, refuses a key another owner holds, and lists
+    the slot back in :func:`own_slots`.
+    """
+    return await _call("POST", SLOT_PATH, json={"name": key, "title": title, "agent": agent})
+
+
+async def send_to_slot(key: str, message: str) -> Answer:
+    """Start a turn on this app's own slot *key* with *message* (``POST /api/chat``)."""
+    return await _call("POST", CHAT_PATH, json={"slot": key, "message": message})
 
 
 async def own_slots() -> dict[str, dict[str, Any]]:
