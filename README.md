@@ -170,9 +170,12 @@ is for teams running several copies.
 - **Where your data lives:** incidents, the knowledge ledger, its search index
   and the app's settings are in `~/.kiro/crew/apps/ops-mission-control/data/`
   (under `$KIROCREW_HOME` if you set it). Provider tokens and the settings an
-  agent must never change (the Slack channel, the ledger repository, who you are
-  on the rotation, whether this copy is the primary one) are in that folder's
-  `secrets/` folder, which the agent's sandbox hides. The autonomy ceiling is in
+  agent must never change (the Slack channel, the ledger repository and branch, who
+  you are on the rotation, whether this copy is the primary one, CloudWatch's AWS
+  profile, the webhook switch) are in that folder's `secrets/` folder, which the
+  agent's sandbox hides. Where Kiro Crew runs agents without a sandbox, for example on
+  Windows, their file tools are refused but a command they run is not. After a downgrade the app reads the branch, the profile and
+  the webhook switch as not set. The autonomy ceiling is in
   `~/.kiro/crew/ops_mission_control_policy.json`, which the agent can read but
   never change, and which this app only reads. If you used Ops Mission Control
   before it moved to this repository, your tokens are copied over the first time
@@ -209,9 +212,11 @@ picked up.
 The investigation for it has not started yet. It starts with the next claim
 cycle while you are on shift; **Poll & claim** starts one now.
 
-**Settings answers "owner authorization required".**
-Only the person who set up this Kiro Crew can change providers, tokens and
-autonomy. Sign in as that person.
+**Settings answers "Only the owner of this Kiro Crew can do this."**
+From Kiro Crew 0.19.0 on, only the owner of the machine can change the provider
+tokens, your on-call identities and gating, the instance that runs maintenance,
+the Slack board, the shared team memory, CloudWatch's AWS profile and whether the
+webhook is on. Sign in as that person.
 
 **A part of the page says the host does not support it ("host_unsupported").**
 Your Kiro Crew is missing something this version of the app needs. Update Kiro

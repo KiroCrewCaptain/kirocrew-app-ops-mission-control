@@ -24,7 +24,7 @@ import tempfile
 import unittest
 
 from backend.providers import (
-    set_top_level,
+    merge_provider_config,
     webhook,
 )
 from backend.routes import (
@@ -71,7 +71,7 @@ class _Env(unittest.TestCase):
 
     @staticmethod
     def _enable(*, secret: str | None = _SECRET) -> None:
-        set_top_level("providers", {"webhook": {"enabled": True}})
+        merge_provider_config(webhook.PROVIDER_ID, {"enabled": True})
         if secret is not None:
             put_secret(webhook.PROVIDER_ID, "signing_secret", secret)
 
@@ -949,7 +949,7 @@ class TestAFullSpoolIsRefusedNotSilentlyEvicted(_Env):
 
     def setUp(self) -> None:
         super().setUp()
-        set_top_level("providers", {webhook.PROVIDER_ID: {"enabled": True}})
+        merge_provider_config(webhook.PROVIDER_ID, {"enabled": True})
         put_secret(webhook.PROVIDER_ID, "signing_secret", _SECRET)
 
     def _send(self, n: int) -> tuple[bool, str]:

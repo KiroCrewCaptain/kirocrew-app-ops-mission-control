@@ -93,6 +93,9 @@ function settingsRefusalMessage(error: unknown, subject: 'identity' | 'change'):
         ? i18nT('apps.opsMissionControl.settingsPanel.identity_save_refused')
         : i18nT('apps.opsMissionControl.settingsPanel.change_save_refused')
     }
+    if (error.code === 'owner_only') {
+      return i18nT('apps.opsMissionControl.settingsPanel.owner_only_refused')
+    }
     if (error.code === 'value_too_long') {
       return i18nT('apps.opsMissionControl.settingsPanel.value_too_long_refused')
     }
@@ -436,13 +439,13 @@ function ProviderRow({
           drafts in this row live in component state until Save. One notice per write,
           not a coalesced chain, so a persistent earlier failure cannot mask a later one. */}
       {configMutation.isError ? (
-        <ErrorNotice className={indent} message={(configMutation.error as Error).message} />
+        <ErrorNotice className={indent} message={settingsRefusalMessage(configMutation.error, 'change')} />
       ) : null}
       {secretMutation.isError ? (
-        <ErrorNotice className={indent} message={(secretMutation.error as Error).message} />
+        <ErrorNotice className={indent} message={settingsRefusalMessage(secretMutation.error, 'change')} />
       ) : null}
       {revokeMutation.isError ? (
-        <ErrorNotice className={indent} message={(revokeMutation.error as Error).message} />
+        <ErrorNotice className={indent} message={settingsRefusalMessage(revokeMutation.error, 'change')} />
       ) : null}
     </div>
   )
@@ -1180,6 +1183,10 @@ shifts:
             />
             <span>{i18nT('apps.opsMissionControl.settingsPanel.only_the_on_call_instance_picks_up_work')}</span>
           </div>
+          {/* No hand-off: shares the card with the unsaved `omc-schedule-login` input. */}
+          {strictMutation.isError ? (
+            <ErrorNotice message={settingsRefusalMessage(strictMutation.error, 'change')} />
+          ) : null}
           <p className="text-[12px] text-muted flex items-start gap-1.5">
             <Info className="lucide-inline" />
             <span>

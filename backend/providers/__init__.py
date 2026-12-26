@@ -16,6 +16,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from .. import policy_store
 from ..models import CorruptDocumentError
 from .._host import app_data_dir, atomic_write, locked
 
@@ -35,8 +36,16 @@ HTTP_TIMEOUT_SECS = 10.0
 
 
 #: Lock filename beside config.json — locking the file being atomically replaced is useless
-#: (the rename swaps inodes and the lock stays on the old one).
-_CONFIG_LOCK_FILENAME = ".config.lock"
+#: (the rename swaps inodes and the lock stays on the old one). Kiro Crew takes this same file
+#: when it writes the config.
+_CONFIG_LOCK_FILENAME = "config.json.lock"
+
+#: The provider config fields kept in the operator store, not in ``config.json``.
+_OPERATOR_FIELDS: dict[tuple[str, str], str] = {
+    ("cloudwatch", "profile"): policy_store.CLOUDWATCH_PROFILE_KEY,
+    ("cloudwatch-evidence", "profile"): policy_store.EVIDENCE_PROFILE_KEY,
+    ("webhook", "enabled"): policy_store.WEBHOOK_ENABLED_KEY,
+}
 
 
 class _ConfigLock:
@@ -180,12 +189,24 @@ def _read_config_for_update() -> dict[str, Any]:
 
 
 def provider_config(provider_id: str) -> dict[str, Any]:
-    """The ``providers.<id>`` sub-object of the app config."""
+    """The ``providers.<id>`` sub-object of the app config, with its operator-only fields."""
     providers = read_config().get("providers")
-    if not isinstance(providers, dict):
-        return {}
-    slot = providers.get(provider_id)
-    return slot if isinstance(slot, dict) else {}
+    slot = providers.get(provider_id) if isinstance(providers, dict) else None
+    return _with_operator_fields(provider_id, slot if isinstance(slot, dict) else {})
+
+
+def _with_operator_fields(provider_id: str, slot: dict[str, Any]) -> dict[str, Any]:
+    """*slot* with each operator-only field as the operator store has it.
+
+    A value for one in ``config.json`` is dropped. A store that cannot be read has none.
+    """
+    out = dict(slot)
+    for (owner, field), key in _OPERATOR_FIELDS.items():
+        if owner == provider_id:
+            out.pop(field, None)
+            if (stored := policy_store.get(key)) is not None:
+                out[field] = stored
+    return out
 
 
 def config_value(provider_id: str, key: str, default: str = "") -> str:
@@ -300,11 +321,47 @@ def merge_provider_config(provider_id: str, updates: dict[str, Any]) -> dict[str
             raise CorruptDocumentError(
                 f"app config slot {provider_id!r} is not an object", str(slot)[:120], 0
             )
-        slot.update(updates)
-        providers[provider_id] = slot
-        config["providers"] = providers
-        write_config(config)
-    return slot
+        plain = dict(updates)
+        for (owner, field), key in _OPERATOR_FIELDS.items():
+            if owner == provider_id and field in plain:
+                policy_store.put(key, plain.pop(field))
+        if plain:
+            slot.update(plain)
+            providers[provider_id] = slot
+            config["providers"] = providers
+            write_config(config)
+    return _with_operator_fields(provider_id, slot)
+
+
+def settle_operator_fields() -> None:
+    """Take the operator-only values out of ``config.json``, adopting them the first time only.
+
+    The operator store is written first. If that fails, or either file cannot be read, this
+    logs it and nothing has changed: the values read as unset until a later try succeeds.
+    """
+    try:
+        with _ConfigLock():
+            config = _read_config_for_update()
+            found: dict[str, Any] = {}
+            if policy_store.LEDGER_BRANCH_KEY in config:
+                found[policy_store.LEDGER_BRANCH_KEY] = config.pop(policy_store.LEDGER_BRANCH_KEY)
+            providers = config.get("providers")
+            for (owner, field), key in _OPERATOR_FIELDS.items():
+                slot = providers.get(owner) if isinstance(providers, dict) else None
+                if isinstance(slot, dict) and field in slot:
+                    found[key] = slot.pop(field)
+            taken = policy_store.adopt_once(found)
+            if taken:
+                logger.info(
+                    "ops-mission-control: carried over from config.json: %s", ", ".join(taken)
+                )
+            if found:
+                write_config(config)
+    except Exception:  # noqa: BLE001 - a start or a settings save must go on
+        logger.warning(
+            "ops-mission-control: could not move the operator-only values out of config.json",
+            exc_info=True,
+        )
 
 
 def set_top_level(key: str, value: Any) -> None:

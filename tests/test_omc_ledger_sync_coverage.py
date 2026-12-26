@@ -39,7 +39,6 @@ import pytest
 
 from backend import ledger
 from backend import ledger_sync as ls
-from backend import providers
 from backend.models import LedgerEntry
 
 #: The real coroutine, captured before any fixture swaps it for the fake. The handful of
@@ -119,12 +118,6 @@ def omc(tmp_path, monkeypatch):
     monkeypatch.setattr(ls.policy_store, "get", lambda key, default=None: policy.get(key, default))
     monkeypatch.setattr(ls.policy_store, "put", lambda key, value: policy.__setitem__(key, value))
 
-    config: dict[str, Any] = {}
-    monkeypatch.setattr(ls, "read_config", lambda: dict(config))
-    monkeypatch.setattr(
-        providers, "set_top_level", lambda key, value: config.__setitem__(key, value)
-    )
-
     # The audit sink is an assertion target here, never a real write.
     audit = MagicMock()
     monkeypatch.setattr(ls, "sel", lambda: audit)
@@ -138,7 +131,7 @@ def omc(tmp_path, monkeypatch):
         policy["ledger_sync_enabled"] = True
         policy["ledger_sync_remote"] = remote_url
         if branch_name is not None:
-            config["ledger_sync_branch"] = branch_name
+            policy["ledger_sync_branch"] = branch_name
 
     def init_repo(head: str = "ref: refs/heads/main\n") -> None:
         _write(data / ".git" / "HEAD", head)
@@ -150,7 +143,6 @@ def omc(tmp_path, monkeypatch):
     return SimpleNamespace(
         root=data,
         policy=policy,
-        config=config,
         git=git,
         audit=audit,
         enable=enable,
@@ -198,12 +190,12 @@ def test_remote_survives_a_none_in_the_store(omc):
 
 def test_branch_defaults_when_unset_or_blank(omc):
     assert ls.branch() == ls.DEFAULT_BRANCH
-    omc.config["ledger_sync_branch"] = "   "
+    omc.policy["ledger_sync_branch"] = "   "
     assert ls.branch() == ls.DEFAULT_BRANCH
 
 
 def test_branch_accepts_an_ordinary_ref_name(omc):
-    omc.config["ledger_sync_branch"] = "team/ops-ledger.v2"
+    omc.policy["ledger_sync_branch"] = "team/ops-ledger.v2"
     assert ls.branch() == "team/ops-ledger.v2"
 
 
@@ -225,32 +217,28 @@ def test_an_option_like_branch_falls_back_and_says_so(omc, caplog, bad):
     ``git symbolic-ref HEAD refs/heads/--upload-pack=evil`` succeeds with no validation at
     all -- so an option-like value must never reach a git argv.
     """
-    omc.config["ledger_sync_branch"] = bad
+    omc.policy["ledger_sync_branch"] = bad
     with caplog.at_level(logging.WARNING, logger=ls.logger.name):
         assert ls.branch() == ls.DEFAULT_BRANCH
     if bad.strip():
         assert "not a usable git ref" in caplog.text
 
 
-def test_set_settings_routes_each_key_to_its_own_store(omc):
-    """Destination keys are fenced; the branch is plain config written under the lock."""
+def test_set_settings_writes_every_key_to_the_fenced_store(omc):
     ls.set_settings(enabled=True, remote_url=f" {_REMOTE} ", branch_name=" team-ledger ")
     assert omc.policy["ledger_sync_enabled"] is True
     assert omc.policy["ledger_sync_remote"] == _REMOTE
-    assert omc.config["ledger_sync_branch"] == "team-ledger"
+    assert omc.policy["ledger_sync_branch"] == "team-ledger"
 
 
 def test_set_settings_leaves_unnamed_keys_alone(omc):
     ls.set_settings(enabled=False)
     assert omc.policy == {"ledger_sync_enabled": False}
-    assert omc.config == {}
 
 
-def test_set_settings_can_move_the_branch_without_touching_the_fenced_keys(omc):
-    """Changing the branch must not write the destination keys an agent cannot reach."""
+def test_set_settings_can_move_the_branch_without_touching_the_other_keys(omc):
     ls.set_settings(branch_name="team-ledger")
-    assert omc.policy == {}
-    assert omc.config == {"ledger_sync_branch": "team-ledger"}
+    assert omc.policy == {"ledger_sync_branch": "team-ledger"}
 
 
 # ── _head_branch ─────────────────────────────────────────────────────────────

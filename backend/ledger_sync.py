@@ -52,7 +52,6 @@ from pathlib import Path
 from typing import Any
 
 from . import ledger, policy_store
-from .providers import read_config
 from ._host import SandboxUnavailableError, run_sandboxed_async, sel
 
 logger = logging.getLogger(__name__)
@@ -77,11 +76,11 @@ _COMMIT_IDENTITY = (
     "user.email=ops-mission-control@kirocrew.invalid",
 )
 
-#: Config keys. A remote URL is not a credential (auth is the remote's job — an SSH
-#: key or a `gh` login the operator already has), so these live in plain app config.
+#: Keys of the operator store (`policy_store`). A remote URL is not a credential: auth is the
+#: remote's job, an SSH key or a `gh` login the operator already has.
 _ENABLED_KEY = "ledger_sync_enabled"
 _REMOTE_KEY = "ledger_sync_remote"
-_BRANCH_KEY = "ledger_sync_branch"
+_BRANCH_KEY = policy_store.LEDGER_BRANCH_KEY
 
 DEFAULT_BRANCH = "main"
 
@@ -166,7 +165,7 @@ def branch() -> str:
     over a typo in a hand-edited config file. The fallback is logged at WARNING because
     silently syncing a branch the operator did not name is its own kind of lie.
     """
-    configured_name = str(read_config().get(_BRANCH_KEY, "")).strip()
+    configured_name = str(policy_store.get(_BRANCH_KEY, "") or "").strip()
     if not configured_name:
         return DEFAULT_BRANCH
     if not _SAFE_BRANCH_RE.fullmatch(configured_name):
@@ -336,22 +335,15 @@ def set_settings(
 ) -> None:
     """Persist the operator's choice.
 
-    The DESTINATION keys (``enabled``, ``remote``) go to the keystone policy store: an agent
-    that could rewrite the remote would redirect the team's ledger push to a repo it controls.
-    ``branch`` stays in plain config — it selects a ref inside a remote the operator already
-    chose, is shape-validated at the route, and cannot move data off-box.
+    Every key goes to the operator store: an agent that could rewrite the remote would
+    redirect the team's ledger push to a repo it controls.
     """
-    from .providers import set_top_level
-
     if enabled is not None:
         policy_store.put(_ENABLED_KEY, bool(enabled))
     if remote_url is not None:
         policy_store.put(_REMOTE_KEY, remote_url.strip())
     if branch_name is not None:
-        # `set_top_level`, not an open-coded read/write: it holds `_ConfigLock` across the
-        # read-modify-write, so a concurrent settings PUT cannot drop this key (or have its own
-        # dropped). The bare sequence here bypassed that lock.
-        set_top_level(_BRANCH_KEY, branch_name.strip())
+        policy_store.put(_BRANCH_KEY, branch_name.strip())
 
 
 def _repo_root() -> Path:
