@@ -326,7 +326,8 @@
         "your_pagerduty_user_id": "PagerDuty 사용자 ID",
         "your_incident_io_user_id": "incident.io 사용자 ID",
         "your_team_s_ledger_is_still_being_exchanged_sync": "팀의 원장이 아직 교환 중입니다 — 동기화가 지정하는 이름:",
-        "unknown_incidentio_user_refused": "incident.io에 이 ID의 사용자가 없습니다. 이름이 아닌 incident.io 사용자 ID를 입력하세요."
+        "unknown_incidentio_user_refused": "incident.io에 이 ID의 사용자가 없습니다. 이름이 아닌 incident.io 사용자 ID를 입력하세요.",
+        "owner_only_refused": "이 Kiro Crew의 소유자만 할 수 있습니다."
       },
       "signalsPanel": {
         "a_signal_that_is_absent_from_this_poll_can_be_re": "이 폴링에 없는 신호는 복구된 것으로 읽을 수 있습니다.",

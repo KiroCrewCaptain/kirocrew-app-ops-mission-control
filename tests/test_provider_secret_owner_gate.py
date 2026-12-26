@@ -15,8 +15,8 @@ from unittest import mock
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from tests.harness import mount
-from backend import routes
+from tests.harness import machine_owner_ctx, mount
+from backend import _host, routes
 
 _PATH = "/api/apps/ops-mission-control/providers/pagerduty/secret"
 _OWNER = "owner-user"
@@ -82,6 +82,22 @@ class TestProviderSecretOwnerGate(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.delete(_PATH, headers=token)).status, 403)
         self.put_secret.assert_not_called()
         self.delete_secret.assert_not_called()
+
+    async def test_from_level_115_a_teammate_cannot_touch_a_secret(self) -> None:
+        mate = {"X-Test-User": "teammate"}
+        with mock.patch.object(_host, "_ctx", machine_owner_ctx(115)):
+            self.assertEqual((await self._put(mate)).status, 403)
+            self.assertEqual((await self.client.delete(_PATH, headers=mate)).status, 403)
+            self.put_secret.assert_not_called()
+            self.delete_secret.assert_not_called()
+            self.assertEqual((await self._put({})).status, 200)
+            self.assertEqual((await self.client.delete(_PATH)).status, 200)
+
+    async def test_below_level_115_the_plain_question_is_asked(self) -> None:
+        mate = {"X-Test-User": "teammate"}
+        with mock.patch.object(_host, "_ctx", machine_owner_ctx(114)):
+            self.assertEqual((await self._put(mate)).status, 200)
+            self.assertEqual((await self.client.delete(_PATH, headers=mate)).status, 200)
 
 
 if __name__ == "__main__":  # pragma: no cover

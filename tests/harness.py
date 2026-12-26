@@ -50,11 +50,11 @@ class FakeCtx:
     health: FakeHealth = field(default_factory=FakeHealth)
     fixed_data_dir: Path | None = None
 
-    async def require_owner(self, request: web.Request, operation: str) -> Any:
+    async def require_owner(self, request: web.Request, operation: str, **scope: bool) -> Any:
         """The host's own level-1 owner gate (``AppContext.require_owner``), unchanged."""
         from kiro_crew.apps.context import AppContext
 
-        return await AppContext.require_owner(self, request, operation)  # type: ignore[arg-type]
+        return await AppContext.require_owner(self, request, operation, **scope)  # type: ignore[arg-type]
 
     def entry_point_admission(self, ep: Any) -> Any:
         """The host's own level-26 plugin admission (``AppContext.entry_point_admission``)."""
@@ -108,6 +108,31 @@ def make_ctx(**overrides: Any) -> FakeCtx:
     }
     values.update(overrides)
     return FakeCtx(**values)
+
+
+def machine_owner_ctx(level: int) -> FakeCtx:
+    """A context at App Kit *level* whose owner gate knows a machine owner and a teammate.
+
+    The pinned Kiro Crew is older than ``host_only``, so the gate is a stand-in: it passes
+    ``owner-user`` always and ``teammate`` unless the machine's owner alone is asked for, and
+    takes that argument only from level 115.
+    """
+
+    async def plain(request: web.Request, _operation: str) -> Any:
+        return None if request.get("user") in ("owner-user", "teammate") else _refused()
+
+    async def gate(request: web.Request, operation: str, *, host_only: bool = False) -> Any:
+        if host_only and request.get("user") != "owner-user":
+            return _refused()
+        return await plain(request, operation)
+
+    ctx = make_ctx(sdk_level=level)
+    ctx.require_owner = gate if level >= 115 else plain  # type: ignore[method-assign]
+    return ctx
+
+
+def _refused() -> web.Response:
+    return web.json_response({"error": "refused", "code": "owner_only"}, status=403)
 
 
 def mount(app: web.Application, ctx: Any = None) -> Any:

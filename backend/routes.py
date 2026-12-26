@@ -34,6 +34,7 @@ projection calls, so patch it on its owner — or, for a module object, THROUGH 
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any, Awaitable, Callable
 
 from aiohttp import web
@@ -137,6 +138,7 @@ from .providers import (  # noqa: F401 -- historical module export
     merge_provider_config,
     provider_config,
     set_top_level,
+    settle_operator_fields,
 )
 from .providers import (  # noqa: F401 -- historical module export
     webhook as webhook_mod,
@@ -477,6 +479,11 @@ def register_routes(ctx: Any) -> list[_host.Route]:
     """
     _host.bind(ctx)
     _report_health(ctx)
+
+    # On a worker thread: on the event loop a lock that is held is refused, not waited for.
+    settle = threading.Thread(target=settle_operator_fields, name="ops-mission-control-settle")
+    settle.start()
+    settle.join()
 
     # Warm the provider registry HERE, before the first request, not on it.
     # `get_registry()` populates lazily: entry-point enumeration, signed-plugin admission

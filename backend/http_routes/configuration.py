@@ -33,8 +33,13 @@ from ._shared import (
     logger,
 )
 from ..providers import (
+    cloudwatch,
+    config_value,
     incidentio,
+    provider_enabled,
     set_top_level,
+    settle_operator_fields,
+    webhook,
 )
 from .. import _host
 from .._host import CronStoreUnreadable
@@ -107,6 +112,46 @@ def _url_has_userinfo(remote: str) -> bool:
     # `username`/`password` come from the AUTHORITY only, so a path-embedded `@` is not
     # mistaken for userinfo.
     return bool(parts.username or parts.password)
+
+
+def _machine_owner_config_changes(provider_id: str, updates: dict[str, Any]) -> bool:
+    """Whether *updates* changes provider config that is the machine owner's alone.
+
+    That is the AWS profile CloudWatch reads with, and whether the inbound webhook is open.
+    """
+    if provider_id in (cloudwatch.PROVIDER_ID, cloudwatch.EVIDENCE_PROVIDER_ID):
+        return "profile" in updates and updates["profile"] != config_value(provider_id, "profile")
+    if provider_id == webhook.PROVIDER_ID:
+        return "enabled" in updates and updates["enabled"] is not provider_enabled(provider_id)
+    return False
+
+
+def _machine_owner_settings_change(sent: dict[str, Any]) -> bool:
+    """Whether a settings request changes a value that is the machine owner's alone.
+
+    *sent* maps each operator-only key to the validated value, ``None`` when the request
+    does not name it. A stored value that cannot be read counts as changed.
+    """
+    from .. import ledger_sync
+
+    # What an unset key reads as, where that is not off or empty.
+    unset = {
+        policy_store.PRIMARY_KEY: True,
+        policy_store.SCHEDULE_STRICT_KEY: True,
+        policy_store.LEDGER_BRANCH_KEY: ledger_sync.DEFAULT_BRANCH,
+    }
+    try:
+        for key, value in sent.items():
+            if value is None:
+                continue
+            empty = False if isinstance(value, bool) else ""
+            stored = policy_store.read_authority(key, unset.get(key, empty))
+            # Type-exact: 1 == True, but a stored 1 does not read as the flag being on.
+            if type(stored) is not type(value) or stored != value:
+                return True
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 async def _handle_put_provider_config(
@@ -184,11 +229,19 @@ async def _handle_put_provider_config(
             {"error": "no config fields supplied", "code": "no_recognized_fields"}, status=400
         )
 
+    if await asyncio.to_thread(_machine_owner_config_changes, provider_id, updates):
+        owner_denied = await require_owner_dashboard_request(
+            request, "put_provider_config", host_only=True
+        )
+        if owner_denied is not None:
+            return owner_denied
+
     # `merge_provider_config` refuses rather than publishing over a read it could not make,
     # so this call can raise both failures. Routed through the shared mapper rather than
     # answering here: hand-rolling a second response pair beside the helper built for
     # exactly this was flagged in review (First Principles), and it was right -- two sites
     # constructing the same two responses is how their statuses drift apart.
+    await asyncio.to_thread(settle_operator_fields)
     try:
         saved = await asyncio.to_thread(merge_provider_config, provider_id, updates)
     except (json.JSONDecodeError, OSError) as exc:
@@ -540,9 +593,31 @@ async def _handle_put_settings(request: web.Request, *, _audit: AuditWriter) -> 
             {"error": "no recognized settings supplied", "code": "no_recognized_fields"}, status=400
         )
 
+    # Who counts as on call, which instance leads, and where this app's output goes are the
+    # machine owner's alone. Asked before the first write, so a refusal changes nothing.
+    operator_only = {
+        "slack_enabled": slack_enabled,
+        "slack_channel": slack_channel,
+        "ledger_sync_enabled": sync_enabled,
+        "ledger_sync_remote": remote_url,
+        policy_store.LEDGER_BRANCH_KEY: branch_name,
+        policy_store.PRIMARY_KEY: primary,
+        policy_store.SCHEDULE_LOGIN_KEY: login,
+        policy_store.SCHEDULE_STRICT_KEY: strict,
+        policy_store.PAGERDUTY_USER_KEY: pd_user,
+        policy_store.INCIDENTIO_USER_KEY: inc_user,
+    }
+    if await asyncio.to_thread(_machine_owner_settings_change, operator_only):
+        owner_denied = await require_owner_dashboard_request(
+            request, "put_settings", host_only=True
+        )
+        if owner_denied is not None:
+            return owner_denied
+
     # ---- PHASE 2: write. Everything above validated, so nothing here can 400. ----
 
     applied: dict[str, Any] = {}
+    await asyncio.to_thread(settle_operator_fields)
 
     # Slack output. A channel ID is not a credential, so it belongs here rather
     # than in the secret store — and this app stores no Slack token at all, it
@@ -711,7 +786,7 @@ async def _handle_put_secret(
     put_secret: Callable[[str, str, str], None],
 ) -> web.StreamResponse:
     """Store a provider secret. Write-only: the value is never readable back."""
-    owner_denied = await require_owner_dashboard_request(request, "put_secret")
+    owner_denied = await require_owner_dashboard_request(request, "put_secret", host_only=True)
     if owner_denied is not None:
         return owner_denied
     provider_id = request.match_info.get("provider_id", "").strip()
@@ -783,7 +858,7 @@ async def _handle_delete_secret(
     request: web.Request, *, delete_secret: Callable[[str], bool]
 ) -> web.StreamResponse:
     owner_denied = await require_owner_dashboard_request(
-        request, "delete_secret"
+        request, "delete_secret", host_only=True
     )
     if owner_denied is not None:
         return owner_denied

@@ -82,6 +82,9 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: credential scan 17, the rest of the SDK 7, ``ctx.app_token`` 5).
 REQUIRED_SDK_LEVEL = 27
 
+#: The level from which ``ctx.require_owner`` takes ``host_only``. The app runs below it.
+HOST_ONLY_SDK_LEVEL = 115
+
 #: What a string becomes when there is no scrubber to clean it.
 MASK = "[REDACTED]"
 
@@ -203,15 +206,23 @@ def _owner_denied() -> web.Response:
     )
 
 
-async def require_owner(request: web.Request, operation: str) -> web.StreamResponse | None:
+async def require_owner(
+    request: web.Request, operation: str, *, host_only: bool = False
+) -> web.StreamResponse | None:
     """``None`` when the caller is the dashboard owner, else the refusal to return.
 
     *operation* is bare (``"put_secret"``): the host prefixes the app's own name when it
     audits a denial. A gateway without the seam refuses everyone.
+
+    *host_only* asks for the machine's owner alone. A gateway below
+    :data:`HOST_ONLY_SDK_LEVEL` does not know the argument and gets the plain call. That is
+    on purpose: a refusal there would take the setting from its owner too.
     """
     gate = getattr(_ctx, "require_owner", None)
     if not callable(gate):
         return _owner_denied()
+    if host_only and sdk_level() >= HOST_ONLY_SDK_LEVEL:
+        return await gate(request, operation, host_only=True)
     return await gate(request, operation)
 
 

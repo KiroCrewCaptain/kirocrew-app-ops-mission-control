@@ -423,7 +423,7 @@ converge on identical ledgers with no entry lost.
 
 #### Where an operator sets it, and what they are told
 
-Config keys (all non-secret, so plain `data/config.json`, same tier as the Slack channel):
+Keys of the operator store (`policy_store`, same tier as the Slack channel), none a secret:
 `ledger_sync_enabled`, `ledger_sync_remote`, `ledger_sync_branch`. Written through
 `PUT /settings`; read back through `ledger_sync.status()` on `GET /state` (`ledger_sync`).
 
@@ -1165,7 +1165,10 @@ directly. The keystone is read ONLY from itself; a test pins the policy path ont
 `require_owner_dashboard_request` (`dashboard/handlers/_shared_access.py`) after the app's enable gate
 and before reading the body. A non-owner subject, and every app token including this app's own,
 gets `403` `owner_only` (a stale pre-owner bootstrap session gets the 401 re-auth answer); the
-denial is SEL-audited. The agent-facing routes are not owner-gated. Pinned by
+denial is SEL-audited. From App Kit level 115 the machine's owner alone (`host_only=True`) may write
+or revoke a secret, and may change an operator-only value or `ledger_sync_branch` on `PUT /settings`,
+CloudWatch's `profile`, or the webhook's `enabled`. A value sent unchanged does not ask, and the
+question comes before the first write. The agent-facing routes are not owner-gated. Pinned by
 `test_config_routes.py::TestTheCeilingAndConfigWritersAreOwnerOnly` and
 `test_provider_secret_owner_gate.py`.
 
@@ -1275,7 +1278,10 @@ real resolve/snooze against production paging, and the same write would redirect
 `ledger_sync_remote` and `slack_channel`. The constrained party would set its own ceiling. No
 `config.json` ever legitimately held the ceiling, so there is nothing to migrate, and a test pins
 that `policy_store` has no `migrate_from_config_if_needed` (re-adding one silently re-opens
-the raise).
+the raise). Four other values, which `config.json` did hold, are taken over a single time by
+`policy_store.adopt_once` (called by `providers.settle_operator_fields` at start): CloudWatch's
+`profile` on both adapters, the webhook's `enabled` and `ledger_sync_branch`. The store is marked
+even when none was set, so one that turns up in `config.json` later is removed, never adopted.
 
 ### Authoring an act-rule (`PUT /settings` → `autonomy_rules`)
 
@@ -1442,9 +1448,8 @@ write.** #9 also widens it past identity: the gate it
 defeats is authorization to prune shared state, and it reaches that gate by asserting a ROLE
 rather than an identity.
 
-`ledger_sync_branch` deliberately stays in plain `config.json`: it selects a ref inside a remote
-the operator already chose, is shape-validated at the write path, and cannot move data off-box.
-The rest of `config.json` — regions, prefixes, alarm filters — is config the agent legitimately
+`ledger_sync_branch`, CloudWatch's `profile` and the webhook's `enabled` are operator-only too.
+The rest of `config.json` (regions, prefixes, alarm filters) is config the agent legitimately
 reads and it stays there. `policy_store.put`/`get` refuse any key outside the allow-list, so a
 typo cannot silently create a fenced key or quietly write a security value to the wrong file.
 

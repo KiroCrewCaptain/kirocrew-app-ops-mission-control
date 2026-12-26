@@ -203,13 +203,13 @@ class TestOutboundDestinationsAreOperatorOnly(_HomeIsolated):
             "the ceiling file is never rewritten",
         )
 
-    def test_the_branch_stays_in_plain_config_deliberately(self):
+    def test_the_branch_lives_in_the_operator_store(self):
         from backend import ledger_sync, policy_store
         from backend.providers import read_config
 
         ledger_sync.set_settings(branch_name="main")
-        self.assertEqual(read_config().get("ledger_sync_branch"), "main")
-        self.assertNotIn("ledger_sync_branch", policy_store.OPERATOR_ONLY_KEYS)
+        self.assertNotIn("ledger_sync_branch", read_config())
+        self.assertEqual(policy_store.get("ledger_sync_branch"), "main")
 
     def test_a_destination_written_to_config_json_does_not_redirect_the_exchange(self):
         from backend import ledger_sync, policy_store

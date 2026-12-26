@@ -21,8 +21,9 @@ directory ``app.json`` declares in ``credentialMasks``, so every agent sandbox h
 agent's file tools refuse it; the authenticated dashboard PUT is its sole writer. A value
 that store does not hold yet is read from the ceiling file, where the built-in wrote it.
 
-Provider config that the agent legitimately reads (regions, prefixes, channel ids) stays in
-``config.json``. Only the ceiling moves.
+Provider config that the agent legitimately reads (regions, prefixes, labels) stays in
+``config.json``. Four values that earlier versions kept there are here now
+(:data:`MOVED_KEYS`): :func:`adopt_once` takes them over a single time.
 """
 
 from __future__ import annotations
@@ -87,6 +88,22 @@ INCIDENTIO_USER_KEY = "incidentio.user_id"
 #: moves the same bypass one branch over.
 PRIMARY_KEY = "primary_instance"
 
+#: What earlier versions kept in ``config.json``. The AWS profile decides which account the
+#: app reads, the switch opens the inbound webhook, the branch says where the ledger goes.
+LEDGER_BRANCH_KEY = "ledger_sync_branch"
+CLOUDWATCH_PROFILE_KEY = "cloudwatch.profile"
+EVIDENCE_PROFILE_KEY = "cloudwatch-evidence.profile"
+WEBHOOK_ENABLED_KEY = "webhook.enabled"
+MOVED_KEYS: tuple[str, ...] = (
+    LEDGER_BRANCH_KEY,
+    CLOUDWATCH_PROFILE_KEY,
+    EVIDENCE_PROFILE_KEY,
+    WEBHOOK_ENABLED_KEY,
+)
+
+#: Set in the store once :data:`MOVED_KEYS` were taken over, with or without values.
+_MOVED_MARK = "moved_from_config"
+
 #: Every OPERATOR-ONLY key, i.e. every value the agent must not be able to set.
 #:
 #: Two kinds live here:
@@ -106,8 +123,8 @@ PRIMARY_KEY = "primary_instance"
 #: The ``*_enabled`` flags come along because a disabled destination is a safety state: being
 #: able to turn the exchange ON is most of the way to redirecting it.
 #:
-#: ``branch`` is deliberately NOT here. It selects a ref inside a remote the operator already
-#: chose, is already shape-validated at the write path, and cannot move data off-box.
+#: ``ledger_sync_branch`` comes along for the same reason, and so do the AWS profile CloudWatch
+#: reads with and the switch of the inbound webhook (:data:`MOVED_KEYS`).
 #:
 #: ``schedule-file.github_login`` IS here, because it is the THIRD input to the same
 #: authorization decision as ``mode`` and ``autonomy_rules`` — and the only one that had been
@@ -136,6 +153,7 @@ OPERATOR_ONLY_KEYS: tuple[str, ...] = (
     PAGERDUTY_USER_KEY,
     INCIDENTIO_USER_KEY,
     PRIMARY_KEY,
+    *MOVED_KEYS,
 )
 
 
@@ -400,6 +418,22 @@ def put(key: str, value: Any) -> None:
         data = _read_for_update()
         data[key] = value
         _write(data)
+
+
+def adopt_once(found: dict[str, Any]) -> list[str]:
+    """Take over the :data:`MOVED_KEYS` *found* in ``config.json``, a single time.
+
+    Returns the keys taken. The mark is written even when nothing was found, so a value
+    that turns up in ``config.json`` later is never adopted. A key the store already holds
+    keeps its value. Raises as :func:`put` does, and then nothing has changed.
+    """
+    with _PolicyLock():
+        data = _read_for_update()
+        if data.get(_MOVED_MARK) is True:
+            return []
+        taken = {k: v for k, v in found.items() if k in MOVED_KEYS and k not in data}
+        _write({**data, **taken, _MOVED_MARK: True})
+    return sorted(taken)
 
 
 # There is intentionally NO `migrate_from_config_if_needed`. Such a migration -- on first

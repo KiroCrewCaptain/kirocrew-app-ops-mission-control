@@ -605,6 +605,23 @@ describe('the fenced rotation identity', () => {
     expect(input).toHaveValue('PREFUSED')
   })
 
+  it('says who may do it when only the machine owner may, wherever it is refused', async () => {
+    const refused = new OpsApiError('owner authorization required', 'owner_only')
+    const sentence = 'Only the owner of this Kiro Crew can do this.'
+    mockApi.providers.mockResolvedValue({ providers: [provider()] })
+    mockApi.putSettings.mockRejectedValue(refused)
+    mockApi.putProviderConfig.mockRejectedValue(refused)
+    mockApi.rotation.mockResolvedValue({ ...ROTATION, roster: roster() })
+    renderPanel()
+
+    // The provider's own switch, then the strict-gating one: each reports beside itself.
+    fireEvent.click(await screen.findByRole('switch', { name: /CloudWatch/ }))
+    expect(await screen.findAllByText(sentence)).toHaveLength(1)
+    fireEvent.click(screen.getByRole('switch', { name: 'Only the on-call instance picks up work' }))
+    await waitFor(() => expect(screen.getAllByText(sentence)).toHaveLength(2))
+    expect(screen.queryByText('owner authorization required')).not.toBeInTheDocument()
+  })
+
   it('maps the overlong-value validation refusal off its snake_case reason', async () => {
     pagerduty()
     // The 400's `error` names the settings key ("pagerduty_user_id is too long") —

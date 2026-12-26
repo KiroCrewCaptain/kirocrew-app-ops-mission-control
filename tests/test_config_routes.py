@@ -17,8 +17,8 @@ from unittest import mock
 
 from aiohttp import web
 
-from backend import policy_store, routes
-from tests.harness import plant_ceiling
+from backend import _host, policy_store, routes
+from tests.harness import machine_owner_ctx, plant_ceiling
 
 
 def _request(body=None, match_info=None):
@@ -1228,3 +1228,104 @@ class TestTheCeilingAndConfigWritersAreOwnerOnly(_HomeIsolatedAsync):
     async def test_an_agent_route_still_answers_a_non_owner(self):
         response = await routes._handle_ledger_hygiene(_request_as(*self._OWN_APP))
         self.assertNotEqual(_payload(response).get("code"), "owner_only")
+
+
+class TestWhatIsTheMachineOwnersAlone(_HomeIsolatedAsync):
+    """From App Kit level 115 a teammate cannot change who is on call or where output goes."""
+
+    _GUARDED = {
+        "schedule_github_login": "octocat",
+        "schedule_strict_gating": False,
+        "pagerduty_user_id": "P1",
+        "incidentio_user_id": "U1",
+        "primary_instance": False,
+        "slack_enabled": True,
+        "slack_channel": "C1",
+        "ledger_sync_enabled": True,
+        "ledger_sync_remote": "git@example.com:o/r.git",
+        "ledger_sync_branch": "trunk",
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch("backend.providers.incidentio.user_exists", return_value=None).start()
+
+    def _at(self, level):
+        mock.patch.object(_host, "_ctx", machine_owner_ctx(level)).start()
+
+    async def _settings(self, user, body):
+        return (await routes._handle_put_settings(_request_as(user, "", body))).status
+
+    async def _config(self, user, provider, body):
+        request = _request_as(user, "", body, {"provider_id": provider})
+        return (await routes._handle_put_provider_config(request)).status
+
+    @staticmethod
+    def _stored():
+        from backend.providers import read_config
+
+        path = policy_store.operator_store_path()
+        return (path.read_text(encoding="utf-8") if path.exists() else "", read_config())
+
+    async def test_a_teammate_changes_none_of_the_guarded_settings(self):
+        self._at(115)
+        for key, value in self._GUARDED.items():
+            body = {"notify_enabled": True, "stale_after_secs": 60, key: value}
+            self.assertEqual(await self._settings("teammate", body), 403, key)
+            self.assertEqual(self._stored(), ("", {}), key)
+
+    async def test_the_owner_changes_each_and_a_teammate_may_send_it_unchanged(self):
+        self._at(115)
+        for key, value in self._GUARDED.items():
+            self.assertEqual(await self._settings("owner-user", {key: value}), 200, key)
+        before = self._stored()
+        body = {**self._GUARDED, "stale_after_secs": 60}
+        self.assertEqual(await self._settings("teammate", body), 200)
+        self.assertEqual(self._stored(), (before[0], {**before[1], "stale_after_secs": 60}))
+
+    async def test_the_default_of_an_unset_setting_is_no_change(self):
+        self._at(115)
+        for body in (
+            {"schedule_strict_gating": True},
+            {"primary_instance": True},
+            {"slack_enabled": False},
+            {"ledger_sync_branch": "main"},
+            {"pagerduty_user_id": ""},
+        ):
+            self.assertEqual(await self._settings("teammate", body), 200, body)
+
+    async def test_a_stored_value_that_cannot_be_read_counts_as_changed(self):
+        self._at(115)
+        with mock.patch.object(policy_store, "read_authority", side_effect=OSError("busy")):
+            self.assertEqual(await self._settings("teammate", {"primary_instance": True}), 403)
+
+    async def test_other_settings_stay_open_to_a_teammate(self):
+        self._at(115)
+        body = {"notify_enabled": True, "max_claims_per_cycle": 2}
+        self.assertEqual(await self._settings("teammate", body), 200)
+
+    async def test_the_aws_profile_and_the_webhook_switch(self):
+        self._at(115)
+        guarded = (
+            ("cloudwatch", {"region": "us-west-2", "profile": "prod"}),
+            ("cloudwatch-evidence", {"profile": "prod"}),
+            ("webhook", {"enabled": True}),
+        )
+        for provider, body in guarded:
+            before = self._stored()
+            self.assertEqual(await self._config("teammate", provider, body), 403, provider)
+            self.assertEqual(self._stored(), before, provider)
+            self.assertEqual(await self._config("owner-user", provider, body), 200, provider)
+            self.assertEqual(await self._config("teammate", provider, body), 200, provider)
+        for provider, body in (
+            ("cloudwatch", {"enabled": True, "region": "us-west-2"}),
+            ("pagerduty", {"enabled": True}),
+        ):
+            self.assertEqual(await self._config("teammate", provider, body), 200, provider)
+
+    async def test_below_level_115_everything_is_as_before(self):
+        self._at(114)
+        self.assertEqual(await self._settings("teammate", self._GUARDED), 200)
+        self.assertEqual(await self._config("teammate", "cloudwatch", {"profile": "prod"}), 200)
+        self.assertEqual(await self._config("teammate", "webhook", {"enabled": True}), 200)
